@@ -4661,13 +4661,14 @@ function Inventory(){
         const movements=db.inventory.filter(i=>i.sellerId===sel.id&&i.week===week);
         const byProd=prods.map(p=>{
           const init=movements.filter(m=>m.productId===p.id&&m.type==="initial").reduce((s,m)=>s+m.qty,0);
-          const refill=movements.filter(m=>m.productId===p.id&&m.type==="refill").reduce((s,m)=>s+m.qty,0);
+          const refill=movements.filter(m=>m.productId===p.id&&m.type==="refill"&&!estApproAuto(m)).reduce((s,m)=>s+m.qty,0); // v1.8.9 : réappros manuels seulement
+          const auto=movements.filter(m=>m.productId===p.id&&m.type==="refill"&&estApproAuto(m)).reduce((s,m)=>s+m.qty,0); // v1.8.9 : appros automatiques GEN X Vendeur (colonne séparée)
           const transferred=movements.filter(m=>m.productId===p.id&&m.type==="transfer").reduce((s,m)=>s+m.qty,0); // + reçu, − donné
           const defective=movements.filter(m=>m.productId===p.id&&m.type==="defective").reduce((s,m)=>s+Math.abs(m.qty),0); // perte sèche
-          const total=init+refill+transferred-defective; // stock réellement disponible à la vente
+          const total=init+refill+auto+transferred-defective; // stock réellement disponible à la vente (inchangé : manuels + auto)
           const sale=db.sales.find(s=>s.sellerId===sel.id&&s.productId===p.id&&s.week===week);
           const sold=sale?sale.sold:0; const remaining=sale?sale.remaining:total;
-          return {p,init,refill,transferred,defective,total,sold,remaining};
+          return {p,init,refill,auto,transferred,defective,total,sold,remaining};
         });
         const annexeCode=sellerAnnexeCode(db,sel);
         const printStock=()=>{
@@ -4678,8 +4679,8 @@ function Inventory(){
               <tr><td><b>Semaine</b></td><td>${esc(week)}</td></tr>
             </table>
             <table>
-              <thead><tr><th>Produit</th><th class="right">Initial</th><th class="right">Réappros</th><th class="right">Total fourni</th><th class="right">Vendus</th><th class="right">Restant</th></tr></thead>
-              <tbody>${byProd.map(x=>`<tr><td>${esc(x.p.name)}</td><td class="right mono">${esc(fmt(x.init))}</td><td class="right mono">${esc(fmt(x.refill))}</td><td class="right mono"><b>${esc(fmt(x.total))}</b></td><td class="right mono">${esc(fmt(x.sold))}</td><td class="right mono">${esc(fmt(x.remaining))}</td></tr>`).join("")}</tbody>
+              <thead><tr><th>Produit</th><th class="right">Initial</th><th class="right">Réappros</th><th class="right">Appro GEN X Vendeur (auto)</th><th class="right">Total fourni</th><th class="right">Vendus</th><th class="right">Restant</th></tr></thead>
+              <tbody>${byProd.map(x=>`<tr><td>${esc(x.p.name)}</td><td class="right mono">${esc(fmt(x.init))}</td><td class="right mono">${esc(fmt(x.refill))}</td><td class="right mono">${esc(fmt(x.auto))}</td><td class="right mono"><b>${esc(fmt(x.total))}</b></td><td class="right mono">${esc(fmt(x.sold))}</td><td class="right mono">${esc(fmt(x.remaining))}</td></tr>`).join("")}</tbody>
             </table>`;
           printDocument({title:"État de stock",subtitle:sel.name,scope:annexeCode,period:`Semaine ${week}`,body,signatures:["Le vendeur","L'agent inventaire"]});
         };
@@ -4693,8 +4694,8 @@ function Inventory(){
             </table>
             <p class="small muted">Quantités de stock remises au vendeur pour la période :</p>
             <table>
-              <thead><tr><th>Produit</th><th class="right">Stock initial</th><th class="right">Réapprovisionnements</th><th class="right">Total remis</th></tr></thead>
-              <tbody>${byProd.filter(x=>x.total>0).map(x=>`<tr><td>${esc(x.p.name)}</td><td class="right mono">${esc(fmt(x.init))}</td><td class="right mono">${esc(fmt(x.refill))}</td><td class="right mono"><b>${esc(fmt(x.total))}</b></td></tr>`).join("")||`<tr><td colspan="4" class="muted">Aucun stock remis cette semaine.</td></tr>`}</tbody>
+              <thead><tr><th>Produit</th><th class="right">Stock initial</th><th class="right">Réapprovisionnements</th><th class="right">Appro GEN X Vendeur (auto)</th><th class="right">Total remis</th></tr></thead>
+              <tbody>${byProd.filter(x=>x.total>0).map(x=>`<tr><td>${esc(x.p.name)}</td><td class="right mono">${esc(fmt(x.init))}</td><td class="right mono">${esc(fmt(x.refill))}</td><td class="right mono">${esc(fmt(x.auto))}</td><td class="right mono"><b>${esc(fmt(x.total))}</b></td></tr>`).join("")||`<tr><td colspan="5" class="muted">Aucun stock remis cette semaine.</td></tr>`}</tbody>
             </table>`;
           printDocument({title:"Bon d'approvisionnement",subtitle:sel.name,scope:annexeCode,period:`Semaine ${week}`,body,signatures:["Le responsable (remettant)","Le vendeur (réceptionnaire)"]});
         };
@@ -4726,13 +4727,14 @@ function Inventory(){
             </div>
             <div style={{overflowX:"auto"}}>
             <table>
-              <thead><tr><th>Produit</th><th className="right">Initial</th><th className="right">Réappros</th><th className="right">Transfert</th><th className="right">Défectueux</th><th className="right">Total fourni</th><th className="right">Vendus</th><th className="right">Restant</th></tr></thead>
+              <thead><tr><th>Produit</th><th className="right">Initial</th><th className="right">Réappros</th><th className="right">Appro GEN X Vendeur (auto)</th><th className="right">Transfert</th><th className="right">Défectueux</th><th className="right">Total fourni</th><th className="right">Vendus</th><th className="right">Restant</th></tr></thead>
               <tbody>
                 {byProd.map(x=>(
                   <tr key={x.p.id}>
                     <td><span className="dot" style={{background:x.p.color,marginRight:6}}></span>{x.p.name}</td>
                     <td className="right mono">{fmt(x.init)}</td>
                     <td className="right mono">{x.refill>0?<span className="tag green">+{fmt(x.refill)}</span>:<span className="muted">—</span>}</td>
+                    <td className="right mono">{x.auto>0?<span className="tag" style={{background:"#EEECFD",color:"#4B3FE4",borderColor:"#C9C3F7"}}>+{fmt(x.auto)}</span>:<span className="muted">—</span>}</td>
                     <td className="right mono">{x.transferred!==0?<span className="tag" style={{background:x.transferred>0?"#e7f0fb":"#fdecea",color:x.transferred>0?"#1f5fa8":"#c2452f"}}>{x.transferred>0?"+":""}{fmt(x.transferred)}</span>:<span className="muted">—</span>}</td>
                     <td className="right mono">{x.defective>0?<span className="tag" style={{background:"#f7f0dc",color:"#8a6d1d"}}>−{fmt(x.defective)}</span>:<span className="muted">—</span>}</td>
                     <td className="right mono"><b>{fmt(x.total)}</b></td>
