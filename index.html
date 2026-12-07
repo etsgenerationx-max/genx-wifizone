@@ -412,6 +412,8 @@ const appToRow = (obj)=>{ const o={}; for(const k in obj){ if(obj[k]!==undefined
 const fmt = (n)=> (Number(n)||0).toLocaleString("fr-FR");
 const fcfa = (n)=> fmt(Math.round(Number(n)||0))+" F";
 const uid = (p="id")=> p+"_"+Math.random().toString(36).slice(2,9);
+// v1.8.8 : ligne d'approvisionnement AUTOMATIQUE envoyée par l'application Android « GEN X Vendeur » (une par vendeur, produit et jour).
+const estApproAuto = i=> String((i&&i.id)||"").startsWith("inv_gxv_") || String((i&&i.note)||"").includes("GEN X Vendeur");
 const today = ()=> new Date().toISOString().slice(0,10);
 const nowISO = ()=> new Date().toISOString();
 
@@ -844,6 +846,7 @@ async function loadDBAsync(){
       return (a.date||"").localeCompare(b.date||"");
     });
     sorted.forEach(i=>{
+      if(estApproAuto(i)){ toKeep.add(i.id); return; } // v1.8.8 : appros automatiques GEN X Vendeur (une ligne par jour) jamais dédoublonnés
       // Tous les types sont dédoublonnés (initial, refill, defective, transfer)
       // Un seul ticket par (sellerId, week, productId, type)
       const k=`${i.sellerId}|${i.week}|${i.productId}|${i.type}`;
@@ -4752,7 +4755,7 @@ function Inventory(){
                     const transferEditable = isTransfer && canEditTransfer && m.transferId;
                     const editable = m.type==="defective" ? canDeclareDefective : isTransfer ? transferEditable : canEditStock;
                     const cls = "tag "+(m.type==="defective"?"gold":m.type==="transfer"?(m.qty>0?"blue":"red"):m.carryover?"gold":m.type==="initial"?"blue":"green");
-                    const label = m.type==="defective"?`Défectueux ${Math.abs(m.qty)}`:m.type==="transfer"?`${m.qty>0?"Reçu":"Donné"} ${Math.abs(m.qty)}`:`${m.carryover?"Reporté":m.type==="initial"?"Initial":"Réappro"} · +${m.qty}`;
+                    const label = m.type==="defective"?`Défectueux ${Math.abs(m.qty)}`:m.type==="transfer"?`${m.qty>0?"Reçu":"Donné"} ${Math.abs(m.qty)}`:`${m.carryover?"Reporté":m.type==="initial"?"Initial":estApproAuto(m)?"Réappro auto":"Réappro"} · +${m.qty}`;
                     const prodName=db.products.find(p=>p.id===m.productId)?.name;
                     const onClickMov = isTransfer ? ()=>setEditTransfer(m) : ()=>setEditMov(m);
                     return editable
@@ -4834,7 +4837,7 @@ function InventoryDiagModal({seller,week,onClose}){
     const toDelete=[];
     prods.forEach(p=>{
       ["initial","refill"].forEach(type=>{
-        const rows=tickets.filter(i=>i.productId===p.id&&i.type===type).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+        const rows=tickets.filter(i=>i.productId===p.id&&i.type===type&&!estApproAuto(i)).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
         if(rows.length>1) rows.slice(1).forEach(r=>toDelete.push(r.id)); // garder le plus récent, supprimer les autres
       });
     });
@@ -5011,7 +5014,7 @@ function SupplyModal({seller,week,onClose}){
     prods.forEach(p=>{
       if((carryover||manualInitial)){
         // En mode refill : pré-remplir avec la quantité du refill existant (pour que l'agent voie ce qu'il y a déjà)
-        const existingRefill=db.inventory.find(i=>i.sellerId===seller.id&&i.productId===p.id&&i.week===week&&i.type==="refill");
+        const existingRefill=db.inventory.find(i=>i.sellerId===seller.id&&i.productId===p.id&&i.week===week&&i.type==="refill"&&!estApproAuto(i));
         o[p.id]=existingRefill?existingRefill.qty:0;
       } else {
         o[p.id]=0;
@@ -5035,7 +5038,7 @@ function SupplyModal({seller,week,onClose}){
           else d.inventory.push({id:uid("inv"),subsidiaryId:subId,annexeId:seller.succursaleId||seller.assignmentId,sellerId:seller.id,productId:p.id,week,type:"initial",qty:q,date:today(),note:"Stock initial"});
         } else {
           // REFILL : un seul par semaine par produit — on met à jour l'existant au lieu d'en créer un nouveau.
-          const existing=d.inventory.find(i=>i.sellerId===seller.id&&i.productId===p.id&&i.week===week&&i.type==="refill");
+          const existing=d.inventory.find(i=>i.sellerId===seller.id&&i.productId===p.id&&i.week===week&&i.type==="refill"&&!estApproAuto(i));
           if(existing){ existing.qty=q; existing.date=today(); existing.note="Réapprovisionnement"; }
           else d.inventory.push({id:uid("inv"),subsidiaryId:subId,annexeId:seller.succursaleId||seller.assignmentId,sellerId:seller.id,productId:p.id,week,type:"refill",qty:q,date:today(),note:"Réapprovisionnement"});
         }
