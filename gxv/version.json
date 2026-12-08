@@ -1,8 +1,8 @@
 {
-  "versionCode": 6,
-  "versionName": "1.5",
-  "fichier": "GENX-Vendeur-1.5.apk",
-  "sha256": "1f9ecd9c118a1c2ddecf06cdda04222c62a0e84ac7c67742af733cf2cee584d9",
-  "notes": "Vente en un appui : le ticket s'imprime directement, sans confirmation.",
+  "versionCode": 7,
+  "versionName": "1.6",
+  "fichier": "GENX-Vendeur-1.6.apk",
+  "sha256": "e2239598c2f71c570cf0dce3a0207e451e5d45f2002131ceb4fe14c9436f540a",
+  "notes": "Ticket imprim\u00e9 compact (environ 4 cm) avec le logo et le nom de la zone.",
   "date": "08/12/2026"
 }
