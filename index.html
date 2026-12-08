@@ -2508,6 +2508,7 @@ const NAV=[
     {id:"sales",label:"Ventes",ic:"◰"},
     {id:"inventory",label:"Inventaire",ic:"▦"},
     {id:"expenses",label:"Dépenses",ic:"◷"},
+    {id:"gxv_centre",label:"Centre GEN X Vendeur",ic:"📱"}, // v1.9.0 : visible pour DOS seulement (voir canAccess)
   ]},
   {group:"Personnel",items:[
     {id:"employees",label:"Employés",ic:"◉"},
@@ -2687,6 +2688,7 @@ function hasPerm(db,user,permId){
 }
 // Un menu est-il autorisé ? Accepte soit un id de rôle (chaîne), soit un objet user.
 function canAccess(db,route,userOrRole){
+  if(route==="gxv_centre") return !!(userOrRole&&typeof userOrRole==="object"&&userOrRole.role==="admin"); // v1.9.0 : Centre GEN X Vendeur réservé à DOS (Direction), jamais par permission de rôle
   if(typeof userOrRole==="string"){ return rolePerms(db,userOrRole).includes("access:"+route); }
   return hasPerm(db,userOrRole,"access:"+route);
 }
@@ -3322,6 +3324,452 @@ function useDarkMode(){
   return [dark, ()=>setDark(d=>!d)];
 }
 
+/* ══════════════════════════════════════════════════════════════
+   v1.9.0 — CENTRE GEN X VENDEUR (réservé à DOS : rôle « admin » = Direction)
+   - Données : UNIQUEMENT sb.rpc("gxv_centre_lire") et sb.rpc("gxv_centre_ordre").
+     Aucune lecture directe des tables gxv_ (fermées), rien dans db, aucun mutate().
+   - Les tables gxv_ ne sont PAS dans le temps réel : le tableau de bord est relu
+     toutes les 15 s, seulement quand le centre est affiché et l'onglet visible.
+   - Lomé = UTC+0 toute l'année : dates lues en UTC (JJ/MM/AAAA).
+   - Concaténation « + » (pas de backticks) pour la WebView Android.
+   ══════════════════════════════════════════════════════════════ */
+const GXV_MSG_ORDRE="Ordre envoyé : appliqué en 1 à 2 secondes si le téléphone est en ligne";
+const GXV_ETATS={
+  ligne:{t:"En ligne",c:"#0CB87B"}, ouverte:{t:"Appli ouverte",c:"#F5A623"},
+  hors:{t:"Hors ligne",c:"#C7C2DD"}, bloque:{t:"Bloqué",c:"#E53E3E"}
+};
+const GXV_EVTS={
+  connexion:"connexion", deconnexion:"déconnexion", pin_correct:"code PIN correct", pin_bloque:"code PIN bloqué (trop d'erreurs)",
+  ouverture:"application ouverte", fermeture:"application fermée", maj_installee:"mise à jour installée",
+  nouveau_telephone:"nouveau téléphone", changement_vendeur:"téléphone changé de vendeur", version:"version",
+  tickets_refuses:"tickets refusés", ordre_applique:"ordre appliqué par le téléphone",
+  vendeur_bloque:"vendeur bloqué par DOS", vendeur_debloque:"vendeur débloqué par DOS",
+  telephone_bloque:"téléphone bloqué par DOS", telephone_debloque:"téléphone débloqué par DOS", telephone_vole:"téléphone volé / perdu",
+  tout_bloque:"tout bloqué par DOS", tout_libere:"tout libéré par DOS", version_minimum:"version minimum",
+  ordre_deconnecter:"ordre : déconnecter", ordre_debloquer_pin:"ordre : débloquer le code PIN", ordre_forcer_maj:"ordre : forcer la mise à jour",
+  ordre_effacer_routeur:"ordre : effacer le mot de passe du routeur", ordre_message:"message envoyé"
+};
+function gxvPad(n){ return (n<10?"0":"")+n; }
+function gxvDate(ts){ if(!ts) return "—"; const d=new Date(ts); if(isNaN(d.getTime())) return "—"; return gxvPad(d.getUTCDate())+"/"+gxvPad(d.getUTCMonth()+1)+"/"+d.getUTCFullYear(); }
+function gxvDateHeure(ts){ if(!ts) return "—"; const d=new Date(ts); if(isNaN(d.getTime())) return "—"; return gxvDate(ts)+" "+gxvPad(d.getUTCHours())+":"+gxvPad(d.getUTCMinutes()); }
+function gxvIlYa(ts){
+  if(!ts) return "jamais";
+  const s=Math.round((Date.now()-new Date(ts).getTime())/1000);
+  if(isNaN(s)) return "—";
+  if(s<5) return "à l'instant";
+  if(s<60) return "il y a "+s+" s";
+  if(s<3600) return "il y a "+Math.floor(s/60)+" min";
+  if(s<86400) return "il y a "+Math.floor(s/3600)+" h";
+  return gxvDateHeure(ts);
+}
+function gxvJour(d){ return d.toISOString().slice(0,10); } // jour de Lomé (UTC+0)
+function gxvPeriode(p,debut,fin){
+  const now=new Date(), j=gxvJour(now);
+  if(p==="semaine"){ const dow=(now.getUTCDay()+6)%7; return {debut:gxvJour(new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()-dow))),fin:j}; }
+  if(p==="mois") return {debut:j.slice(0,8)+"01",fin:j};
+  if(p==="periode") return {debut:debut||j,fin:fin||debut||j};
+  return {debut:j,fin:j};
+}
+async function gxvLire(quoi,filtres){
+  if(!sb) return {ok:false,message:"Base non disponible."};
+  try{
+    const r=await sb.rpc("gxv_centre_lire",{p_quoi:quoi,p_filtres:filtres||{}});
+    if(r.error) return {ok:false,message:r.error.message||"Erreur de lecture."};
+    return r.data||{ok:false,message:"Réponse vide."};
+  }catch(e){ return {ok:false,message:"Connexion impossible : vérifiez internet."}; }
+}
+async function gxvOrdre(action,params){
+  if(!sb) return {ok:false,message:"Base non disponible."};
+  try{
+    const r=await sb.rpc("gxv_centre_ordre",{p_action:action,p_params:params||{}});
+    if(r.error) return {ok:false,message:r.error.message||"Erreur d'envoi."};
+    return r.data||{ok:false,message:"Réponse vide."};
+  }catch(e){ return {ok:false,message:"Connexion impossible : vérifiez internet."}; }
+}
+function GxvEtat({e}){
+  const x=GXV_ETATS[e]||GXV_ETATS.hors;
+  return <span style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600,whiteSpace:"nowrap",color:e==="bloque"?x.c:"inherit"}}>
+    <i style={{width:11,height:11,borderRadius:"50%",display:"inline-block",background:x.c}}></i>{x.t}</span>;
+}
+function GxvDepuis({t}){
+  const [,setN]=useState(0);
+  useEffect(()=>{ const id=setInterval(()=>setN(n=>n+1),1000); return ()=>clearInterval(id); },[]);
+  if(!t) return <span>Chargement…</span>;
+  return <span>{"Mis à jour il y a "+Math.max(0,Math.round((Date.now()-t)/1000))+" s"}</span>;
+}
+function GxvPeriodeChoix({periode,setPeriode,debut,setDebut,fin,setFin}){
+  const P=[["jour","Aujourd'hui"],["semaine","Cette semaine"],["mois","Ce mois"],["periode","Période…"]];
+  return <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+    {P.map(p=><button key={p[0]} className={"btn sm"+(periode===p[0]?"":" ghost")} onClick={()=>setPeriode(p[0])}>{p[1]}</button>)}
+    {periode==="periode" && <>
+      <span className="muted" style={{fontSize:12.5}}>du</span><input type="date" value={debut} onChange={e=>setDebut(e.target.value)} style={{padding:"6px 8px",border:"1.5px solid var(--line)",borderRadius:8}}/>
+      <span className="muted" style={{fontSize:12.5}}>au</span><input type="date" value={fin} onChange={e=>setFin(e.target.value)} style={{padding:"6px 8px",border:"1.5px solid var(--line)",borderRadius:8}}/>
+    </>}
+  </div>;
+}
+// Fenêtre de confirmation (pas de prompt/confirm du navigateur : ils ne marchent pas toujours dans la WebView).
+function GxvConfirm({c,onClose,onOk}){
+  const [v,setV]=useState(c.defaut||"");
+  const [busy,setBusy]=useState(false);
+  const manque=!!(c.champ&&c.obligatoire&&!v.trim());
+  return <Modal title={c.titre} onClose={()=>{ if(!busy) onClose(); }} foot={<>
+      <button className="btn ghost" onClick={onClose} disabled={busy}>Annuler</button>
+      <button className={"btn"+(c.danger?" danger":"")} disabled={busy||manque} onClick={async()=>{ setBusy(true); await onOk(v.trim()); setBusy(false); }}>{busy?"Envoi…":(c.bouton||"Confirmer")}</button>
+    </>}>
+    <div style={{whiteSpace:"pre-line",fontSize:14,lineHeight:1.55}}>{c.texte}</div>
+    {c.champ && <div style={{marginTop:14}}>
+      <Field label={c.champ==="texte"?"Message au vendeur (500 caractères au plus)":"Motif affiché sur le téléphone (obligatoire)"}>
+        <textarea rows={3} maxLength={c.champ==="texte"?500:200} value={v} onChange={e=>setV(e.target.value)}/>
+      </Field>
+    </div>}
+  </Modal>;
+}
+
+function GxvFiche({vendeurId,ligne,rev,onClose,demander}){
+  const {db}=useApp();
+  const [periode,setPeriode]=useState("jour");
+  const [debut,setDebut]=useState(gxvJour(new Date()));
+  const [fin,setFin]=useState(gxvJour(new Date()));
+  const [data,setData]=useState(null);
+  const [err,setErr]=useState("");
+  const seq=useRef(0);
+  useEffect(()=>{
+    const n=++seq.current;
+    const p=gxvPeriode(periode,debut,fin);
+    gxvLire("fiche",{vendeur_id:vendeurId,debut:p.debut,fin:p.fin}).then(r=>{
+      if(n!==seq.current) return;
+      if(r&&r.ok){ setData(r); setErr(""); } else setErr((r&&r.message)||"Lecture impossible.");
+    });
+  },[vendeurId,periode,debut,fin,rev]);
+  useEffect(()=>()=>{ seq.current++; },[]);
+  const zoneNom=(z)=>{ const s=(db.succursales||[]).find(x=>x.id===z); return s?(s.name||s.code||z):(z||"—"); };
+  const v=(data&&data.vendeur)||{};
+  const nom=v.nom||(ligne&&ligne.nom)||"Vendeur";
+  const tels=(data&&data.telephones)||[];
+  const tk=(data&&data.tickets)||{lignes:[],nombre:0,montant:0};
+  const journal=(data&&data.journal)||[];
+  const bloque=!!v.vendeur_bloque;
+  const cible={vendeur_id:vendeurId};
+  return <Modal title={"Fiche vendeur — "+nom} onClose={onClose} wide style={{maxWidth:980}}>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap",alignItems:"flex-start"}}>
+      <div>
+        <div style={{fontSize:18,fontWeight:700}}>{nom}</div>
+        <div className="muted" style={{fontSize:13}}>
+          {(v.zone_nom||(ligne&&ligne.zone_nom)||"—")}
+          {ligne&&ligne.modele?" · "+ligne.modele:""}
+          {ligne&&ligne.appareil_id?<> · identifiant <span className="mono">{ligne.appareil_id}</span></>:""}
+          {ligne&&(ligne.version_nom||ligne.version_code!=null)?" · version "+(ligne.version_nom||ligne.version_code):""}
+        </div>
+        {v.actif===false && <div className="tag red" style={{marginTop:6}}>Vendeur désactivé dans GENERATION X (écran Employés)</div>}
+        {bloque && <div className="tag red" style={{marginTop:6}}>{"Bloqué par le centre"+(v.motif?" : « "+v.motif+" »":"")}</div>}
+      </div>
+      <div style={{textAlign:"right"}}>
+        {ligne && <GxvEtat e={ligne.etat}/>}
+        <div className="muted" style={{fontSize:12.5}}>{"Dernier signal : "+gxvIlYa(ligne&&ligne.dernier_signal)}</div>
+      </div>
+    </div>
+
+    <div className="card card-pad" style={{marginTop:14}}>
+      <div className="sec-title"><h2>Actions</h2></div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:8}}>
+        <button className="btn ghost" onClick={()=>demander({titre:"Déconnecter "+nom,texte:"Déconnecter "+nom+" ?\nSon téléphone revient à l'écran du code PIN.",action:"deconnecter",params:cible,bouton:"Déconnecter"})}>↩️ Déconnecter</button>
+        {bloque
+          ? <button className="btn" style={{background:"var(--ok)"}} onClick={()=>demander({titre:"Débloquer "+nom,texte:"Débloquer "+nom+" ?\nIl pourra de nouveau vendre avec l'application (sauf si son téléphone est bloqué ou si tout est bloqué).",action:"debloquer_vendeur",params:cible,bouton:"Débloquer"})}>✅ Débloquer le vendeur</button>
+          : <button className="btn danger" onClick={()=>demander({titre:"Bloquer "+nom,texte:"Bloquer "+nom+" ?\nIl ne pourra plus vendre avec l'application jusqu'à votre déblocage.",champ:"motif",obligatoire:true,defaut:"Passez voir le responsable.",action:"bloquer_vendeur",params:cible,bouton:"Bloquer",danger:true})}>⛔ Bloquer le vendeur</button>}
+        <button className="btn ghost" onClick={()=>demander({titre:"Débloquer le code PIN",texte:"Débloquer le code PIN de "+nom+" (bloqué après trop d'erreurs) ?",action:"debloquer_pin",params:cible,bouton:"Débloquer le code PIN"})}>🔓 Débloquer son code PIN</button>
+        <button className="btn accent" onClick={()=>demander({titre:"Forcer la mise à jour",texte:"Forcer la mise à jour pour "+nom+" ?\nSon téléphone affichera « Installer la mise à jour ».",action:"forcer_maj",params:cible,bouton:"Forcer la mise à jour"})}>⬆️ Forcer la mise à jour</button>
+        <button className="btn ghost" onClick={()=>demander({titre:"Message à "+nom,texte:"Ce message s'affichera sur le téléphone de "+nom+".",champ:"texte",obligatoire:true,action:"message",params:cible,bouton:"Envoyer le message"})}>💬 Message au vendeur</button>
+      </div>
+      <div className="muted" style={{fontSize:12,marginTop:8}}>Chaque ordre arrive sur le téléphone en 1 à 2 secondes s'il est en ligne. Si la ligne est coupée, il arrive en 1 minute au plus. Téléphone éteint ou appli fermée : l'ordre s'applique à l'ouverture, avant toute vente.</div>
+    </div>
+
+    <div className="card card-pad" style={{marginTop:14}}>
+      <div className="sec-title"><h2>Téléphones de ce vendeur</h2></div>
+      {tels.length===0 ? <div className="muted" style={{fontSize:13}}>Aucun téléphone connu : le vendeur n'a pas encore ouvert la version 1.4 de GEN X Vendeur.</div> :
+      <div style={{overflowX:"auto"}}><table><thead><tr><th>Téléphone</th><th>Identifiant</th><th>Version</th><th>Dernier signal</th><th>État</th><th></th></tr></thead><tbody>
+        {tels.map(t=><tr key={t.appareil_id}>
+          <td>{t.modele||"—"}</td><td className="mono">{t.appareil_id}</td><td>{t.version_nom||(t.version_code!=null?t.version_code:"—")}</td>
+          <td className="nowrap">{gxvIlYa(t.dernier_signal)}</td>
+          <td>{t.bloque?<span className="tag red">{"Bloqué"+(t.motif_blocage?" : "+t.motif_blocage:"")}</span>:<span className="tag green">Autorisé</span>}</td>
+          <td className="nowrap" style={{display:"flex",gap:6}}>
+            {t.bloque
+              ? <button className="btn sm" style={{background:"var(--ok)"}} onClick={()=>demander({titre:"Débloquer ce téléphone",texte:"Débloquer le téléphone "+(t.modele||"")+" ("+t.appareil_id+") ?",action:"debloquer_telephone",params:{appareil_id:t.appareil_id},bouton:"Débloquer"})}>Débloquer ce téléphone</button>
+              : <button className="btn sm danger" onClick={()=>demander({titre:"Téléphone volé ou perdu",texte:"Téléphone volé ou perdu ?\n\nLe téléphone "+(t.modele||"")+" ("+t.appareil_id+") sera BLOQUÉ, même si l'application est réinstallée, et le mot de passe du routeur sera effacé de ce téléphone dès qu'il voit internet.",champ:"motif",obligatoire:true,defaut:"Téléphone volé ou perdu",action:"telephone_vole",params:{appareil_id:t.appareil_id},bouton:"Bloquer et effacer",danger:true})}>📵 Téléphone volé / perdu</button>}
+          </td>
+        </tr>)}
+      </tbody></table></div>}
+    </div>
+
+    <div className="card card-pad" style={{marginTop:14}}>
+      <div className="sec-title"><h2>Historique des tickets</h2></div>
+      <GxvPeriodeChoix periode={periode} setPeriode={setPeriode} debut={debut} setDebut={setDebut} fin={fin} setFin={setFin}/>
+      <div style={{overflowX:"auto",marginTop:10}}><table><thead><tr><th>Date et heure</th><th>Utilisateur</th><th>Ticket</th><th className="right">Prix</th><th>Zone</th><th>Reçu le</th></tr></thead><tbody>
+        {tk.lignes.length===0 ? <tr><td colSpan={6} className="muted">Aucun ticket sur cette période.</td></tr> :
+          tk.lignes.map((t,i)=><tr key={i}><td className="nowrap">{gxvDateHeure(t.cree_le)}</td><td className="mono"><b>{t.utilisateur}</b></td><td>{t.profil||"—"}</td><td className="right mono">{fcfa(t.prix)}</td><td>{zoneNom(t.zone)}</td><td className="nowrap">{gxvDateHeure(t.recu_le)}</td></tr>)}
+      </tbody></table></div>
+      <div style={{marginTop:8}}><b>{"Total de la période : "+(tk.nombre||0)+" ticket(s) · "+fcfa(tk.montant||0)}</b>
+        {tk.lignes.length<(tk.nombre||0) && <span className="muted" style={{fontSize:12.5}}>{" — lignes affichées : les "+tk.lignes.length+" plus récentes"}</span>}</div>
+    </div>
+
+    <div className="card card-pad" style={{marginTop:14}}>
+      <div className="sec-title"><h2>Journal</h2></div>
+      {journal.length===0 ? <div className="muted" style={{fontSize:13}}>Aucun événement.</div> :
+        <div style={{fontSize:13,lineHeight:1.7}}>{journal.map((j,i)=><div key={i}>
+          <span className="mono muted">{gxvDateHeure(j.cree_le)}</span>{" · "+(GXV_EVTS[j.evenement]||j.evenement)+(j.detail?" ("+j.detail+")":"")}
+        </div>)}</div>}
+    </div>
+  </Modal>;
+}
+
+function GxvTickets({zones,vendeurs}){
+  const [utilisateur,setUtilisateur]=useState("");
+  const [userQ,setUserQ]=useState("");
+  const [zone,setZone]=useState("");
+  const [vendeur,setVendeur]=useState("");
+  const [periode,setPeriode]=useState("jour");
+  const [debut,setDebut]=useState(gxvJour(new Date()));
+  const [fin,setFin]=useState(gxvJour(new Date()));
+  const [lignes,setLignes]=useState([]);
+  const [total,setTotal]=useState(0);
+  const [montant,setMontant]=useState(0);
+  const [err,setErr]=useState("");
+  const [charge,setCharge]=useState(false);
+  const seq=useRef(0);
+  useEffect(()=>{ const id=setTimeout(()=>setUserQ(utilisateur.trim()),400); return ()=>clearTimeout(id); },[utilisateur]);
+  const charger=async(suite)=>{
+    const n=++seq.current;
+    const p=gxvPeriode(periode,debut,fin);
+    const f={debut:p.debut,fin:p.fin,limite:60,decalage:suite?lignes.length:0};
+    if(zone) f.zone=zone;
+    if(vendeur) f.vendeur_id=vendeur;
+    if(userQ) f.utilisateur=userQ;
+    setCharge(true);
+    const r=await gxvLire("tickets",f);
+    if(n!==seq.current) return;
+    setCharge(false);
+    if(r&&r.ok){ setTotal(r.total||0); setMontant(r.montant||0); setLignes(prev=>suite?prev.concat(r.lignes||[]):(r.lignes||[])); setErr(""); }
+    else setErr((r&&r.message)||"Lecture impossible.");
+  };
+  useEffect(()=>{ charger(false); },[userQ,zone,vendeur,periode,debut,fin]);
+  useEffect(()=>()=>{ seq.current++; },[]);
+  const selStyle={padding:"8px 10px",border:"1.5px solid var(--line)",borderRadius:8,background:"var(--surface)",color:"var(--ink)"};
+  return <div className="card card-pad">
+    <div className="sec-title"><h2>Tous les tickets vendus avec l'application</h2></div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
+      <input value={utilisateur} onChange={e=>setUtilisateur(e.target.value)} placeholder="Début du nom d'utilisateur du ticket (ex. k7m2p)" className="mono" style={{...selStyle,flex:1,minWidth:220}}/>
+      <select value={zone} onChange={e=>setZone(e.target.value)} style={selStyle}>
+        <option value="">Toutes les zones</option>
+        {zones.map(z=><option key={z.id} value={z.id}>{z.nom}</option>)}
+      </select>
+      <select value={vendeur} onChange={e=>setVendeur(e.target.value)} style={selStyle}>
+        <option value="">Tous les vendeurs</option>
+        {vendeurs.map(v=><option key={v.vendeur_id} value={v.vendeur_id}>{v.nom}</option>)}
+      </select>
+    </div>
+    <GxvPeriodeChoix periode={periode} setPeriode={setPeriode} debut={debut} setDebut={setDebut} fin={fin} setFin={setFin}/>
+    {err && <div className="tag red" style={{marginTop:10}}>{err}</div>}
+    <div style={{overflowX:"auto",marginTop:10}}><table><thead><tr><th>Date et heure</th><th>Utilisateur</th><th>Ticket</th><th className="right">Prix</th><th>Vendeur</th><th>Zone</th><th>Reçu le</th></tr></thead><tbody>
+      {lignes.length===0 ? <tr><td colSpan={7} className="muted">{charge?"Chargement…":"Aucun ticket sur cette période."}</td></tr> :
+        lignes.map((t,i)=><tr key={i}><td className="nowrap">{gxvDateHeure(t.cree_le)}</td><td className="mono"><b>{t.utilisateur}</b></td><td>{t.profil||"—"}</td><td className="right mono">{fcfa(t.prix)}</td><td>{t.vendeur_nom||t.vendeur_id}</td><td>{t.zone_nom||t.zone}</td><td className="nowrap">{gxvDateHeure(t.recu_le)}</td></tr>)}
+    </tbody></table></div>
+    <div style={{marginTop:10}}><b>{"Total de la période : "+total+" ticket(s) · "+fcfa(montant)}</b></div>
+    {lignes.length<total && <div className="muted" style={{fontSize:12.5,marginTop:6,display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+      {"Lignes affichées : les "+lignes.length+" plus récentes."}
+      <button className="btn sm ghost" disabled={charge} onClick={()=>charger(true)}>Afficher les 60 suivantes</button>
+    </div>}
+    <div className="muted" style={{fontSize:12,marginTop:8}}>Le mot de passe des tickets n'est jamais envoyé : il reste seulement sur le téléphone du vendeur et sur le routeur.</div>
+  </div>;
+}
+
+function GxvTelephones({rev,demander}){
+  const [liste,setListe]=useState(null);
+  const [err,setErr]=useState("");
+  const [n,setN]=useState(0);
+  useEffect(()=>{ let fini=false; gxvLire("telephones",{}).then(r=>{ if(fini) return; if(r&&r.ok){ setListe(r.telephones||[]); setErr(""); } else setErr((r&&r.message)||"Lecture impossible."); }); return ()=>{ fini=true; }; },[rev,n]);
+  return <div className="card card-pad">
+    <div className="sec-title"><h2>Téléphones des vendeurs</h2><button className="btn sm ghost" onClick={()=>setN(x=>x+1)}>↻ Actualiser</button></div>
+    <div style={{background:"#FFF4E5",border:"1px solid #F5C97A",borderRadius:10,padding:10,marginBottom:10,fontSize:13.5,color:"#1A1535"}}>Un téléphone bloqué reste bloqué <b>même si l'application est désinstallée puis réinstallée</b>. Seul votre déblocage le libère. Seule une remise à zéro complète du téléphone change son identifiant.</div>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div style={{overflowX:"auto"}}><table><thead><tr><th>État</th><th>Téléphone</th><th>Identifiant</th><th>Vendeur</th><th>Version</th><th className="right">Batterie</th><th>Premier signal</th><th>Dernier signal</th><th></th></tr></thead><tbody>
+      {liste===null ? <tr><td colSpan={9} className="muted">Chargement…</td></tr> : liste.length===0 ? <tr><td colSpan={9} className="muted">Aucun téléphone connu pour l'instant.</td></tr> :
+        liste.map(t=><tr key={t.appareil_id}>
+          <td><GxvEtat e={t.etat}/>{t.telephone_bloque&&t.motif?<div className="muted" style={{fontSize:11.5}}>{t.motif}</div>:null}</td>
+          <td>{t.modele||"—"}</td><td className="mono">{t.appareil_id}</td><td>{t.vendeur_nom||t.vendeur_id}</td>
+          <td>{t.version_nom||(t.version_code!=null?t.version_code:"—")}</td><td className="right">{t.batterie!=null?t.batterie+" %":"—"}</td>
+          <td className="nowrap">{gxvDate(t.premier_signal)}</td><td className="nowrap">{gxvIlYa(t.dernier_signal)}</td>
+          <td className="nowrap">{t.telephone_bloque
+            ? <button className="btn sm" style={{background:"var(--ok)"}} onClick={()=>demander({titre:"Débloquer ce téléphone",texte:"Débloquer le téléphone "+(t.modele||"")+" ("+t.appareil_id+") de "+(t.vendeur_nom||t.vendeur_id)+" ?",action:"debloquer_telephone",params:{appareil_id:t.appareil_id},bouton:"Débloquer"})}>Débloquer ce téléphone</button>
+            : <button className="btn sm danger" onClick={()=>demander({titre:"Bloquer ce téléphone",texte:"Bloquer le téléphone "+(t.modele||"")+" ("+t.appareil_id+") de "+(t.vendeur_nom||t.vendeur_id)+" ?\nIl restera bloqué même après réinstallation de l'application.",champ:"motif",obligatoire:true,defaut:"Téléphone non autorisé.",action:"bloquer_telephone",params:{appareil_id:t.appareil_id},bouton:"Bloquer",danger:true})}>Bloquer ce téléphone</button>}</td>
+        </tr>)}
+    </tbody></table></div>
+  </div>;
+}
+
+function GxvVersions({rev,demander,enLigne}){
+  const [data,setData]=useState(null);
+  const [err,setErr]=useState("");
+  const [choix,setChoix]=useState(null);
+  useEffect(()=>{ let fini=false; gxvLire("versions",{}).then(r=>{ if(fini) return; if(r&&r.ok){ setData(r); setErr(""); } else setErr((r&&r.message)||"Lecture impossible."); }); return ()=>{ fini=true; }; },[rev]);
+  const reg=(data&&data.reglages)||{};
+  const versions=(data&&data.versions)||[];
+  const options=[];
+  const ajoute=(code,nom)=>{ if(code==null||code==="") return; const c=Number(code); if(isNaN(c)||options.some(o=>o.code===c)) return; options.push({code:c,nom:nom||String(c)}); };
+  if(enLigne) ajoute(enLigne.versionCode,enLigne.versionName);
+  versions.forEach(x=>ajoute(x.version_code,x.version_nom));
+  ajoute(reg.version_minimum,reg.version_minimum_nom);
+  options.sort((a,b)=>b.code-a.code);
+  const actuel=reg.version_minimum!=null?String(reg.version_minimum):"";
+  const sel=choix!==null?choix:actuel;
+  const opt=options.find(o=>String(o.code)===sel);
+  const enregistrer=()=>demander(sel
+    ? {titre:"Version minimum obligatoire",texte:"Version minimum : "+(opt?opt.nom:sel)+".\n\nLes téléphones en dessous de cette version ne pourront plus vendre : ils afficheront seulement « Installer la mise à jour ».",action:"version_minimum",params:{version_code:Number(sel),version_nom:opt?opt.nom:sel},bouton:"Forcer pour tous",danger:true,apres:()=>setChoix(null)}
+    : {titre:"Aucune version minimum",texte:"Retirer la version minimum ?\nPlus aucun téléphone ne sera obligé de se mettre à jour.",action:"version_minimum",params:{version_code:""},bouton:"Retirer",apres:()=>setChoix(null)});
+  return <div style={{display:"flex",flexDirection:"column",gap:14}}>
+    {err && <div className="tag red">{err}</div>}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:14}}>
+      <div className="card card-pad">
+        <div className="sec-title"><h2>Version en ligne</h2></div>
+        {enLigne ? <>
+          <div style={{fontSize:26,fontWeight:800}}>{enLigne.versionName||enLigne.versionCode}</div>
+          <div className="muted" style={{fontSize:12.5}}>{(enLigne.date?"Publiée le "+enLigne.date:"")+(enLigne.notes?" · « "+enLigne.notes+" »":"")}</div>
+        </> : <div className="muted" style={{fontSize:13}}>Information indisponible.</div>}
+      </div>
+      <div className="card card-pad">
+        <div className="sec-title"><h2>Version minimum obligatoire</h2></div>
+        <div className="muted" style={{fontSize:12.5,marginBottom:8}}>{"Actuelle : "+(reg.version_minimum!=null?(reg.version_minimum_nom||reg.version_minimum):"aucune")}</div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+          <select value={sel} onChange={e=>setChoix(e.target.value)} style={{padding:"8px 10px",border:"1.5px solid var(--line)",borderRadius:8,background:"var(--surface)",color:"var(--ink)"}}>
+            <option value="">Aucune</option>
+            {options.map(o=><option key={o.code} value={String(o.code)}>{o.nom}</option>)}
+          </select>
+          <button className="btn accent" disabled={sel===actuel} onClick={enregistrer}>Forcer pour tous</button>
+        </div>
+        <div className="muted" style={{fontSize:12,marginTop:8}}>Un téléphone en dessous de cette version ne peut plus vendre : il affiche seulement « Installer la mise à jour ». Le vendeur touche « Installer », puis accepte.</div>
+      </div>
+    </div>
+    <div className="card card-pad">
+      <div className="sec-title"><h2>Versions installées</h2><span className="hint">téléphones vus depuis 30 jours</span></div>
+      <div style={{overflowX:"auto"}}><table><thead><tr><th>Version</th><th className="right">Téléphones</th><th>Vendeurs</th></tr></thead><tbody>
+        {versions.length===0 ? <tr><td colSpan={3} className="muted">{data?"Aucun téléphone pour l'instant.":"Chargement…"}</td></tr> :
+          versions.map((x,i)=><tr key={i}><td><b>{x.version_nom||(x.version_code!=null?x.version_code:"inconnue")}</b>{enLigne&&x.version_code!=null&&x.version_code<enLigne.versionCode?" ⚠️ ancienne":""}</td>
+            <td className="right">{x.telephones}</td><td style={{whiteSpace:"normal"}}>{(x.vendeurs||[]).join(", ")}</td></tr>)}
+      </tbody></table></div>
+    </div>
+  </div>;
+}
+
+function CentreGxv(){
+  const {user}=useApp();
+  const [onglet,setOnglet]=useState("bord");
+  const [tab,setTab]=useState(null);
+  const [tabErr,setTabErr]=useState("");
+  const [majA,setMajA]=useState(0);
+  const [zone,setZone]=useState("");
+  const [cherche,setCherche]=useState("");
+  const [ficheId,setFicheId]=useState(null);
+  const [confirm,setConfirm]=useState(null);
+  const [toast,setToast]=useState(null);
+  const [rev,setRev]=useState(0);
+  const [enLigne,setEnLigne]=useState(null);
+  const zoneRef=useRef(""); zoneRef.current=zone;
+  const seq=useRef(0);
+  const charger=React.useCallback(async()=>{
+    const n=++seq.current;
+    const z=zoneRef.current;
+    const r=await gxvLire("tableau",z?{zone:z}:{});
+    if(n!==seq.current) return;
+    if(r&&r.ok){ setTab(r); setTabErr(""); setMajA(Date.now()); }
+    else setTabErr((r&&r.message)||"Lecture impossible.");
+  },[]);
+  useEffect(()=>{ charger(); },[zone,charger]);
+  // Rechargement toutes les 15 s : arrêté quand l'onglet est caché ou l'écran quitté.
+  useEffect(()=>{
+    let id=null;
+    const start=()=>{ if(id===null) id=setInterval(()=>{ if(!document.hidden) charger(); },15000); };
+    const stop=()=>{ if(id!==null){ clearInterval(id); id=null; } };
+    const onVis=()=>{ if(document.hidden) stop(); else { charger(); start(); } };
+    if(!document.hidden) start();
+    document.addEventListener("visibilitychange",onVis);
+    return ()=>{ stop(); document.removeEventListener("visibilitychange",onVis); seq.current++; };
+  },[charger]);
+  useEffect(()=>{
+    let fini=false;
+    try{ fetch((VERCEL_API_BASE||"")+"/gxv/version.json",{cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{ if(!fini&&j&&j.versionCode!=null) setEnLigne(j); }).catch(()=>{}); }catch(e){}
+    return ()=>{ fini=true; };
+  },[]);
+  useEffect(()=>{ if(!toast) return; const id=setTimeout(()=>setToast(null),6000); return ()=>clearTimeout(id); },[toast]);
+  // Double sécurité : même si l'écran était appelé, rien ne s'affiche pour un autre rôle que la Direction.
+  if(!user||user.role!=="admin") return null;
+  const demander=(c)=>setConfirm(c);
+  const executer=async(c,valeur)=>{
+    const params=Object.assign({},c.params||{});
+    if(c.champ) params[c.champ]=valeur;
+    const r=await gxvOrdre(c.action,params);
+    setConfirm(null);
+    if(r&&r.ok){ setToast({t:GXV_MSG_ORDRE,err:false}); setRev(x=>x+1); charger(); if(c.apres) c.apres(); }
+    else setToast({t:"Ordre refusé : "+((r&&r.message)||"erreur inconnue"),err:true});
+  };
+  const vendeurs=(tab&&tab.vendeurs)||[];
+  const zones=(tab&&tab.zones)||[];
+  const reg=(tab&&tab.reglages)||{};
+  const totaux=(tab&&tab.totaux)||{tickets:0,montant:0};
+  const q=cherche.trim().toLowerCase();
+  const visibles=vendeurs.filter(v=>!q||String(v.nom||"").toLowerCase().includes(q));
+  const cpt=(e)=>vendeurs.filter(v=>v.etat===e).length;
+  const ligneFiche=ficheId?vendeurs.find(v=>v.vendeur_id===ficheId):null;
+  const ancienne=(v)=>v.version_code!=null&&((reg.version_minimum!=null&&v.version_code<reg.version_minimum)||(enLigne&&v.version_code<enLigne.versionCode));
+  const ONGLETS=[["bord","Tableau de bord"],["tickets","Tous les tickets"],["tel","Téléphones"],["maj","Mises à jour"]];
+  return <div style={{display:"flex",flexDirection:"column",gap:16}}>
+    <div style={{background:"linear-gradient(135deg,var(--brand),var(--brand-2))",color:"#fff",borderRadius:14,padding:"14px 18px",display:"flex",alignItems:"center",gap:14,flexWrap:"wrap"}}>
+      <div style={{fontSize:19,fontWeight:700}}>Centre GEN X Vendeur</div>
+      <span style={{fontSize:12,background:"rgba(255,255,255,.18)",padding:"3px 9px",borderRadius:999}}>Réservé à DOS</span>
+      <span style={{marginLeft:"auto",fontSize:13}}><GxvDepuis t={majA}/>{" · actualisation automatique"}</span>
+      <button className="btn sm ghost" style={{color:"#fff",borderColor:"rgba(255,255,255,.5)"}} onClick={()=>{ charger(); setRev(x=>x+1); }}>↻ Actualiser</button>
+    </div>
+    <div className="pill-tabs" style={{alignSelf:"flex-start",flexWrap:"wrap"}}>
+      {ONGLETS.map(o=><button key={o[0]} className={onglet===o[0]?"on":""} style={onglet===o[0]?{background:"var(--brand)",color:"#fff"}:undefined} onClick={()=>setOnglet(o[0])}>{o[1]}</button>)}
+    </div>
+    {tabErr && <div className="tag red">{tabErr}</div>}
+    {reg.blocage_general && <div className="card card-pad" style={{borderColor:"var(--danger)",background:"#FEF2F2",color:"#991B1B",fontWeight:600}}>
+      {"⛔ BLOCAGE GÉNÉRAL ACTIF : aucun vendeur ne peut vendre avec l'application."+(reg.motif?" Motif : « "+reg.motif+" »":"")}</div>}
+
+    {onglet==="bord" && <>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10}}>
+        {[[cpt("ligne"),"🟢 En ligne"],[cpt("ouverte"),"🟡 Appli ouverte"],[cpt("hors"),"⚪ Hors ligne"],[cpt("bloque"),"🔴 Bloqués"],[totaux.tickets||0,"Tickets aujourd'hui"],[fcfa(totaux.montant||0),"Montant aujourd'hui"]].map((x,i)=>
+          <div key={i} className="card card-pad" style={{padding:12}}><div style={{fontSize:24,fontWeight:800}} className="mono">{x[0]}</div><div className="muted" style={{fontSize:12.5}}>{x[1]}</div></div>)}
+      </div>
+      <div className="card card-pad">
+        <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}}>
+          <button className={"btn sm"+(zone===""?"":" ghost")} onClick={()=>setZone("")}>Toutes les zones</button>
+          {zones.map(z=><button key={z.id} className={"btn sm"+(zone===z.id?"":" ghost")} onClick={()=>setZone(z.id)}>{z.nom}</button>)}
+        </div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:10}}>
+          <input value={cherche} onChange={e=>setCherche(e.target.value)} placeholder="Chercher un vendeur…" style={{flex:1,minWidth:180,padding:"8px 10px",border:"1.5px solid var(--line)",borderRadius:8,background:"var(--surface)",color:"var(--ink)"}}/>
+          <button className="btn danger" onClick={()=>demander({titre:"⛔ Tout bloquer",texte:"URGENCE : bloquer TOUS les vendeurs.\nPlus aucun téléphone ne pourra vendre avec l'application jusqu'à « Tout libérer ».",champ:"motif",obligatoire:true,defaut:"Maintenance en cours, vendez les tickets papier.",action:"tout_bloquer",params:{},bouton:"Tout bloquer",danger:true})}>⛔ Tout bloquer</button>
+          <button className="btn" style={{background:"var(--ok)"}} onClick={()=>demander({titre:"Tout libérer",texte:"Lever le blocage général ?\n\nAttention : « Tout libérer » NE LIBÈRE PAS les téléphones bloqués un par un, ni les vendeurs bloqués un par un. Ils restent bloqués : débloquez-les dans leur fiche ou dans l'écran « Téléphones ».",action:"tout_liberer",params:{},bouton:"Tout libérer"})}>Tout libérer</button>
+        </div>
+        <div style={{overflowX:"auto"}}><table><thead><tr><th>État</th><th>Vendeur</th><th>Zone</th><th>Dernier signal</th><th className="right">Tickets aujourd'hui</th><th className="right">Montant</th><th>Version</th><th className="right">Envois en attente</th></tr></thead><tbody>
+          {tab===null ? <tr><td colSpan={8} className="muted">Chargement…</td></tr> : visibles.length===0 ? <tr><td colSpan={8} className="muted">Aucun vendeur.</td></tr> :
+            visibles.map(v=><tr key={v.vendeur_id} style={{cursor:"pointer"}} onClick={()=>setFicheId(v.vendeur_id)}>
+              <td><GxvEtat e={v.etat}/></td><td><b>{v.nom}</b></td><td>{v.zone_nom||"—"}</td><td className="nowrap">{gxvIlYa(v.dernier_signal)}</td>
+              <td className="right mono">{v.tickets||0}</td><td className="right mono">{fcfa(v.montant||0)}</td>
+              <td>{v.version_nom||(v.version_code!=null?v.version_code:"—")}{ancienne(v)?" ⚠️":""}</td><td className="right">{v.envois_attente?v.envois_attente:"—"}</td>
+            </tr>)}
+        </tbody></table></div>
+        <div className="muted" style={{fontSize:12,marginTop:8}}>Touchez un vendeur pour ouvrir sa fiche. 🟢 en ligne (connecté, ligne temps réel ouverte) · 🟡 appli ouverte, non connecté · ⚪ hors ligne · 🔴 bloqué. Seuls les téléphones avec GEN X Vendeur 1.4 ou plus envoient leur état et leurs tickets.</div>
+      </div>
+    </>}
+    {onglet==="tickets" && <GxvTickets zones={zones} vendeurs={vendeurs}/>}
+    {onglet==="tel" && <GxvTelephones rev={rev} demander={demander}/>}
+    {onglet==="maj" && <GxvVersions rev={rev} demander={demander} enLigne={enLigne}/>}
+
+    {ficheId && <GxvFiche vendeurId={ficheId} ligne={ligneFiche} rev={rev} demander={demander} onClose={()=>{ if(!confirm) setFicheId(null); }}/>}
+    {confirm && <GxvConfirm c={confirm} onClose={()=>setConfirm(null)} onOk={(val)=>executer(confirm,val)}/>}
+    {toast && <div style={{position:"fixed",bottom:24,left:"50%",transform:"translateX(-50%)",background:toast.err?"var(--danger)":"#1A1535",color:"#fff",padding:"12px 18px",borderRadius:12,zIndex:300,maxWidth:"90%",boxShadow:"0 8px 30px rgba(0,0,0,.25)",fontWeight:600}}>{toast.t}</div>}
+  </div>;
+}
+
 function Shell(){
   const {db,user,setUser,nav,mutate,pageActions}=useApp();
   const [route,setRoute]=useState("dashboard");
@@ -3429,6 +3877,7 @@ function Shell(){
     users:["Comptes & accès","Gestion des connexions et des rôles"],
     vendor_cash:["Caisses vendeurs","Remises et historique des caisses vendeurs"],
     settings:["Paramètres","Produits, commission et configuration"],
+    gxv_centre:["Centre GEN X Vendeur","Téléphones, tickets et ordres des vendeurs — réservé à DOS"],
   };
   const [t,sub]=titles[route]||["",""];
 
@@ -3524,6 +3973,7 @@ function Shell(){
           {route==="performance" && <Performance/>}
           {route==="sms" && <SMSPage/>}
           {route==="settings" && <Settings/>}
+          {route==="gxv_centre" && user.role==="admin" && <CentreGxv/>}
           </>
           )}
         </div>
