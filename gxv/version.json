@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.6",
-  "fichier": "GENX-Vendeur-1.6.apk",
-  "sha256": "e2239598c2f71c570cf0dce3a0207e451e5d45f2002131ceb4fe14c9436f540a",
-  "notes": "Ticket imprim\u00e9 compact (environ 4 cm) avec le logo et le nom de la zone.",
+  "versionCode": 8,
+  "versionName": "1.7",
+  "fichier": "GENX-Vendeur-1.7.apk",
+  "sha256": "a6f5744812e52582d31e799670b10361ad2e23c46e3630fab4f80b0d5246a4ae",
+  "notes": "Imprimantes : Bluetooth classique et BLE, mini-imprimantes comprises.",
   "date": "08/12/2026"
 }
