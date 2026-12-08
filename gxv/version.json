@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
-  "fichier": "GENX-Vendeur-1.4.apk",
-  "sha256": "834ec31e1fafb52d22d53304ccfd8946183dd92f563b676e1cfc06344a796208",
-  "notes": "Centre GEN X Vendeur : la direction suit les ventes en direct.",
+  "versionCode": 6,
+  "versionName": "1.5",
+  "fichier": "GENX-Vendeur-1.5.apk",
+  "sha256": "1f9ecd9c118a1c2ddecf06cdda04222c62a0e84ac7c67742af733cf2cee584d9",
+  "notes": "Vente en un appui : le ticket s'imprime directement, sans confirmation.",
   "date": "08/12/2026"
 }
