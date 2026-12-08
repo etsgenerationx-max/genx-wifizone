@@ -1,8 +1,8 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3",
-  "fichier": "GENX-Vendeur-1.3.apk",
-  "sha256": "61b880f14fee13776df619848087aa2f35eac87f5e3deaf13dd6d2aa328b1eba",
-  "notes": "Version d'essai de la mise \u00e0 jour automatique.",
-  "date": "07/12/2026"
+  "versionCode": 5,
+  "versionName": "1.4",
+  "fichier": "GENX-Vendeur-1.4.apk",
+  "sha256": "834ec31e1fafb52d22d53304ccfd8946183dd92f563b676e1cfc06344a796208",
+  "notes": "Centre GEN X Vendeur : la direction suit les ventes en direct.",
+  "date": "08/12/2026"
 }
