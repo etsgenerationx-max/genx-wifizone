@@ -1,8 +1,8 @@
 {
-  "versionCode": 10,
-  "versionName": "1.9",
-  "fichier": "GENX-Vendeur-1.9.apk",
-  "sha256": "84b9aa849506d4c8e86c9c01b689cb7eddfcf6d872e0f8ccfbf313298961a36c",
-  "notes": "Ticket sans blanc en haut : le papier recule avant l'impression.",
-  "date": "09/12/2026"
+    "versionCode":  11,
+    "versionName":  "2.0",
+    "fichier":  "GENX-Vendeur-2.0.apk",
+    "sha256":  "6c60488feabb4654a47397b5b52f86fa1dddb019958c644b96dfb93322459e3b",
+    "notes":  "Ticket sans blanc en haut et sans bourrage (sortie du papier avant le recul).",
+    "date":  "09/12/2026"
 }
