@@ -1,8 +1,8 @@
 {
-  "versionCode": 8,
-  "versionName": "1.7",
-  "fichier": "GENX-Vendeur-1.7.apk",
-  "sha256": "a6f5744812e52582d31e799670b10361ad2e23c46e3630fab4f80b0d5246a4ae",
-  "notes": "Imprimantes : Bluetooth classique et BLE, mini-imprimantes comprises.",
-  "date": "08/12/2026"
+  "versionCode": 9,
+  "versionName": "1.8",
+  "fichier": "GENX-Vendeur-1.8.apk",
+  "sha256": "f58fe33c166c7728a3b184b57f19bf0b444017d9be01ab5fff9a8e94446fd61f",
+  "notes": "Imprimante X6H reconnue toute seule, ticket plus court, papier blanc r\u00e9glable.",
+  "date": "09/12/2026"
 }
