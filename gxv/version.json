@@ -1,8 +1,8 @@
 {
-  "versionCode": 9,
-  "versionName": "1.8",
-  "fichier": "GENX-Vendeur-1.8.apk",
-  "sha256": "f58fe33c166c7728a3b184b57f19bf0b444017d9be01ab5fff9a8e94446fd61f",
-  "notes": "Imprimante X6H reconnue toute seule, ticket plus court, papier blanc r\u00e9glable.",
+  "versionCode": 10,
+  "versionName": "1.9",
+  "fichier": "GENX-Vendeur-1.9.apk",
+  "sha256": "84b9aa849506d4c8e86c9c01b689cb7eddfcf6d872e0f8ccfbf313298961a36c",
+  "notes": "Ticket sans blanc en haut : le papier recule avant l'impression.",
   "date": "09/12/2026"
 }
