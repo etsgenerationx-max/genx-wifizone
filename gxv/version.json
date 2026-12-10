@@ -1,8 +1,8 @@
 {
-    "versionCode":  13,
-    "versionName":  "2.2",
-    "fichier":  "GENX-Vendeur-2.2.apk",
-    "sha256":  "393929347a633e90fecdf8b05925f3e853dd7247ad51a37441a597e61a0ac0a8",
-    "notes":  "Imprimante : 8 mm pour dechirer, sans recul. Parametres : appui de 5 secondes.",
+    "versionCode":  14,
+    "versionName":  "2.3",
+    "fichier":  "GENX-Vendeur-2.3.apk",
+    "sha256":  "c542d8e4a54934217fbb1fbfbe5c99c0c6030f658ddb8687e185df7709774d6c",
+    "notes":  "Code PIN valide tout seul des le dernier chiffre (sans OK).",
     "date":  "10/12/2026"
 }
