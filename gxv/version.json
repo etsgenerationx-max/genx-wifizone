@@ -1,8 +1,8 @@
 {
-    "versionCode":  12,
-    "versionName":  "2.1",
-    "fichier":  "GENX-Vendeur-2.1.apk",
-    "sha256":  "8b560a4503ae31750edd36414ec6674e1ab59b6a691269d0cd0aebdc34b7bf0e",
-    "notes":  "Papier plus doux : sortie et recul lents, par petits pas (moins de bourrage).",
+    "versionCode":  13,
+    "versionName":  "2.2",
+    "fichier":  "GENX-Vendeur-2.2.apk",
+    "sha256":  "393929347a633e90fecdf8b05925f3e853dd7247ad51a37441a597e61a0ac0a8",
+    "notes":  "Imprimante : 8 mm pour dechirer, sans recul. Parametres : appui de 5 secondes.",
     "date":  "10/12/2026"
 }
