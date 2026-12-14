@@ -1,8 +1,8 @@
 {
-    "versionCode":  14,
-    "versionName":  "2.3",
-    "fichier":  "GENX-Vendeur-2.3.apk",
-    "sha256":  "c542d8e4a54934217fbb1fbfbe5c99c0c6030f658ddb8687e185df7709774d6c",
-    "notes":  "Code PIN valide tout seul des le dernier chiffre (sans OK).",
-    "date":  "10/12/2026"
+    "versionCode":  15,
+    "versionName":  "2.4",
+    "fichier":  "GENX-Vendeur-2.4.apk",
+    "sha256":  "d1508dd6c48aaaddf333df830ead0bce7208a8ae9ace05c5e503b4fcd1373381",
+    "notes":  "Nouveau style : total du jour, commission estimée, réimprimer le dernier ticket, textes lisibles en très grande taille.",
+    "date":  "14/12/2026"
 }
