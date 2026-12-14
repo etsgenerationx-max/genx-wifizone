@@ -1,8 +1,8 @@
 {
-    "versionCode":  15,
-    "versionName":  "2.4",
-    "fichier":  "GENX-Vendeur-2.4.apk",
-    "sha256":  "d1508dd6c48aaaddf333df830ead0bce7208a8ae9ace05c5e503b4fcd1373381",
-    "notes":  "Nouveau style : total du jour, commission estimée, réimprimer le dernier ticket, textes lisibles en très grande taille.",
+    "versionCode":  16,
+    "versionName":  "2.5",
+    "fichier":  "GENX-Vendeur-2.5.apk",
+    "sha256":  "00a4db2222ae6541ebad1b836efe5c909e3e93eba6a4cf74964ffa4ff09165a0",
+    "notes":  "Nouvelle connexion par le centre GENERATION X (code du responsable, PIN vérifié par la base). Les téléphones déjà en service continuent comme avant.",
     "date":  "14/12/2026"
 }
