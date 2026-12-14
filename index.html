@@ -4043,10 +4043,119 @@ function GxvcProfilForm({zoneId,p,onClose,apres,dire}){
     <label style={{display:"flex",gap:8,alignItems:"center",marginTop:6}}><input type="checkbox" checked={!!f.famille} onChange={e=>set("famille",e.target.checked)}/>Ticket famille (seulement pour les vendeurs autorisés aux tickets famille)</label>
   </Modal>;
 }
+/* v1.10.1 — Import des profils du routeur d'une zone (demande de DOS du 14/12/2026).
+   Le site ne peut pas joindre les routeurs : les profils sont lus sur le PC par
+   code/outils/connectes/profils-pour-centre.ps1, qui fait le fichier livrables/profils-routeurs/profils-routeurs_AAAA-MM-JJ.json
+   ({source, lu_le, zones:[{zone_id, profils:[{profil, prix, validite, produit_id, vendable, famille}]}]}).
+   Chaque profil coché est enregistré par l'action existante « profil_enregistrer » (gxvConf, avec auteur).
+   Cette action REMPLACE un profil déjà présent : les profils « déjà là » ne sont donc JAMAIS renvoyés (réglages de DOS gardés).
+   Par défaut tout est importé NON vendable (rien ne change sur les téléphones avant la vérification de DOS). */
+function gxvcProduitPropose(prods,produitId,prix){
+  if(produitId&&prods.some(x=>x.id===produitId)) return produitId;       // suggestion du fichier, si le produit existe pour cette zone
+  if(!(prix>0)) return "";
+  const memePrix=prods.filter(x=>Number(x.price)===prix);                // sinon : le seul produit de la zone au même prix
+  return memePrix.length===1?memePrix[0].id:"";
+}
+function GxvcImportProfils({zoneId,existants,onClose,apres,dire}){
+  const {db}=useApp();
+  const prods=gxvcProduits(db,zoneId);
+  const zoneNom=gxvcZoneNom(db,zoneId);
+  const [lignes,setLignes]=useState(null);   // null = pas encore de fichier
+  const [info,setInfo]=useState(""); const [err,setErr]=useState("");
+  const [vendre,setVendre]=useState(false);  // « Rendre vendables tout de suite les tickets proposés » : décochée par défaut
+  const [busy,setBusy]=useState(false); const [avance,setAvance]=useState("");
+  const charge=Array.isArray(existants);
+  const deja=new Set((existants||[]).map(p=>String(p.profil)));
+  const seraVendable=(x)=>!!(vendre&&x.suggVendable&&x.prix>0&&x.produit_id);
+  const changer=(i,k,v)=>setLignes(ls=>ls.map((y,j)=>j===i?Object.assign({},y,{[k]:v}):y));
+  const lireFichier=(e)=>{
+    const f=e.target.files&&e.target.files[0]; e.target.value="";
+    if(!f) return;
+    if(f.size>1000000){ setErr("Fichier trop gros : ce n'est pas un fichier de profils des routeurs."); return; }
+    const rd=new FileReader();
+    rd.onerror=()=>setErr("Lecture du fichier impossible.");
+    rd.onload=()=>{
+      let d=null; try{ d=JSON.parse(String(rd.result||"").replace(/^\uFEFF/,"")); }catch(x){ d=null; }
+      if(!d||typeof d!=="object"||!Array.isArray(d.zones)){ setLignes(null); setInfo(""); setErr("Ce fichier n'est pas un fichier de profils des routeurs (profils-routeurs_AAAA-MM-JJ.json)."); return; }
+      const z=d.zones.find(x=>x&&x.zone_id===zoneId);
+      if(!z||!Array.isArray(z.profils)||!z.profils.length){
+        const autres=d.zones.filter(x=>x&&x.zone_id&&Array.isArray(x.profils)&&x.profils.length).map(x=>gxvcZoneNom(db,String(x.zone_id))).join(", ");
+        setLignes(null); setInfo("");
+        const nonLue=Array.isArray(d.non_lues)&&d.non_lues.some(x=>x&&x.zone_id===zoneId);
+        setErr("La zone « "+zoneNom+" » n'est pas dans ce fichier"+(d.lu_le?" (lu le "+String(d.lu_le)+")":"")+(nonLue?" : son routeur n'a pas répondu pendant la lecture":"")+". Zones présentes : "+(autres||"aucune")+". Refaites le fichier sur le PC quand le routeur de cette zone répond.");
+        return;
+      }
+      const vus=new Set(); const l=[];
+      z.profils.forEach(s=>{
+        if(!s||typeof s!=="object") return;
+        const nom=String(s.profil==null?"":s.profil).trim().slice(0,64);
+        if(!nom||vus.has(nom)) return; vus.add(nom);
+        const prix=Math.max(0,Math.min(1000000,Math.round(Number(s.prix)||0)));
+        const prod=gxvcProduitPropose(prods,s.produit_id==null?"":String(s.produit_id),prix);
+        l.push({profil:nom,prix:prix,validite:String(s.validite==null?"":s.validite).slice(0,20),produit_id:prod,
+                suggVendable:s.vendable!==false,famille:s.famille===true,coche:!deja.has(nom)&&prix>0}); // 0 F (TECHNICIEN, GRATUIT…) décochés
+      });
+      setErr(""); setLignes(l);
+      setInfo("Fichier lu le "+(d.lu_le?String(d.lu_le):"?")+" : "+l.length+" profil(s) du routeur de "+zoneNom+".");
+    };
+    rd.readAsText(f,"utf-8");
+  };
+  const aImporter=(lignes||[]).filter(x=>x.coche&&!deja.has(x.profil));
+  const importer=async()=>{
+    if(!charge||!aImporter.length) return;
+    setBusy(true); let ok=0; const rates=[];
+    for(let i=0;i<aImporter.length;i++){
+      const x=aImporter[i];
+      if(deja.has(x.profil)) continue; // jamais d'écrasement d'un profil déjà réglé
+      setAvance((i+1)+" / "+aImporter.length);
+      const pr=prods.find(p=>p.id===x.produit_id);
+      const r=await gxvConf("ecrire","profil_enregistrer",{zone_id:zoneId,profil:x.profil,produit_id:x.produit_id||"",prix:x.prix,
+        libelle:pr?String(pr.name||"").slice(0,40):"",limite:"",vendable:seraVendable(x),famille:!!x.famille,ordre:0});
+      if(r&&r.ok) ok++;
+      else { rates.push(x.profil+" ("+((r&&r.message)||"erreur inconnue")+")"); if(r&&r.absent) break; }
+    }
+    setBusy(false); setAvance("");
+    apres();
+    if(rates.length){ dire(ok+" profil(s) importé(s), "+rates.length+" refusé(s) : "+rates.join(", "),true); }
+    else { dire(ok+" profil(s) importé(s)"+(vendre?".":" comme NON vendables : touchez chaque ligne pour vérifier puis cocher « Vendable »."),false); onClose(); }
+  };
+  const nbDeja=(lignes||[]).filter(x=>deja.has(x.profil)).length;
+  return <Modal title={"Importer les profils du routeur — "+zoneNom} wide onClose={()=>{ if(!busy) onClose(); }} foot={<>
+      <button className="btn ghost" onClick={onClose} disabled={busy}>Annuler</button>
+      {lignes && <button className="btn" disabled={busy||!charge||!aImporter.length} onClick={importer}>{busy?"Import… "+avance:"Importer "+aImporter.length+" profil(s)"}</button>}</>}>
+    <div className="muted" style={{fontSize:13,marginBottom:10}}>Le site ne peut pas joindre les routeurs : les profils sont lus sur le PC (script <span className="mono">profils-pour-centre.ps1</span>) et livrés dans le fichier <span className="mono">profils-routeurs_AAAA-MM-JJ.json</span> (dossier livrables\profils-routeurs).</div>
+    <Field label={lignes?"Choisir un autre fichier":"Fichier des profils des routeurs"}><input type="file" accept=".json,application/json" disabled={busy} onChange={lireFichier}/></Field>
+    {err && <div className="tag red" style={{marginBottom:10,whiteSpace:"normal"}}>{err}</div>}
+    {lignes && <>
+      <div style={{margin:"6px 0 8px",fontSize:13}}><b>{info}</b>{nbDeja?" "+nbDeja+" déjà là (ils ne seront pas modifiés).":""}</div>
+      <div style={{display:"flex",gap:8,marginBottom:8,flexWrap:"wrap"}}>
+        <button className="btn sm ghost" disabled={busy} onClick={()=>setLignes(ls=>ls.map(y=>Object.assign({},y,{coche:!deja.has(y.profil)&&y.prix>0})))}>Cocher les payants</button>
+        <button className="btn sm ghost" disabled={busy} onClick={()=>setLignes(ls=>ls.map(y=>Object.assign({},y,{coche:!deja.has(y.profil)})))}>Tout cocher</button>
+        <button className="btn sm ghost" disabled={busy} onClick={()=>setLignes(ls=>ls.map(y=>Object.assign({},y,{coche:false})))}>Tout décocher</button>
+      </div>
+      <div style={{overflowX:"auto"}}><table><thead><tr><th></th><th>Profil Mikhmon</th><th className="right">Prix Mikhmon</th><th>Durée</th><th>Ticket GENERATION X proposé</th><th>Famille</th><th>Vendable</th></tr></thead><tbody>
+        {lignes.length===0 ? <tr><td colSpan={7} className="muted">Aucun profil pour cette zone dans le fichier.</td></tr> :
+          lignes.map((x,i)=>{ const la=deja.has(x.profil); return <tr key={x.profil} style={{opacity:la?.55:1}}>
+            <td><input type="checkbox" checked={!la&&!!x.coche} disabled={la||busy} onChange={e=>changer(i,"coche",e.target.checked)}/></td>
+            <td className="mono">{x.profil}{la?<span className="tag" style={{marginLeft:6}}>déjà là</span>:null}</td>
+            <td className="right mono">{fcfa(x.prix)}</td>
+            <td>{x.validite||"—"}</td>
+            <td>{la?<span className="muted">inchangé</span>:<select value={x.produit_id} disabled={busy} onChange={e=>changer(i,"produit_id",e.target.value)} style={GXVC_CHAMP}>
+              <option value="">— aucun —</option>{prods.map(p=><option key={p.id} value={p.id}>{(p.name||p.id)+(p.price!=null?" ("+fcfa(p.price)+")":"")}</option>)}</select>}</td>
+            <td>{x.famille?"oui":"—"}</td>
+            <td>{la?<span className="muted">inchangé</span>:seraVendable(x)?"oui":"non"}</td>
+          </tr>; })}
+      </tbody></table></div>
+      <label style={{display:"flex",gap:8,alignItems:"center",marginTop:10}}><input type="checkbox" checked={vendre} disabled={busy} onChange={e=>setVendre(e.target.checked)}/>Rendre vendables tout de suite les tickets proposés (sinon ils arrivent NON vendables : rien ne change sur les téléphones avant votre vérification)</label>
+      <div className="muted" style={{fontSize:12,marginTop:6}}>Après l'import, touchez chaque ligne de la liste (« Modifier ») pour régler le nom affiché, le produit, la famille, l'ordre et « Vendable ».</div>
+    </>}
+  </Modal>;
+}
 function GxvcProfils({dire,absent}){
   const {db}=useApp();
   const succ=db.succursales||[];
   const [zone,setZone]=useState(succ[0]?succ[0].id:""); const [liste,setListe]=useState(null); const [err,setErr]=useState(""); const [n,setN]=useState(0); const [edit,setEdit]=useState(null);
+  const [importer,setImporter]=useState(false); // v1.10.1 : import des profils du routeur depuis le fichier du PC
   useEffect(()=>{ if(!zone&&succ.length) setZone(succ[0].id); },[succ.length]);
   useEffect(()=>{ if(!zone) return; let fini=false; setListe(null);
     gxvConf("lire","profils",{zone:zone}).then(r=>{ if(fini) return; if(r&&r.ok){ setListe(r.profils||[]); setErr(""); } else { setListe([]); setErr((r&&r.message)||"Lecture impossible."); if(r&&r.absent) absent(); } });
@@ -4055,7 +4164,8 @@ function GxvcProfils({dire,absent}){
   return <div className="card card-pad">
     <div className="sec-title"><h2>Tickets des zones</h2>
       <div style={{display:"flex",gap:8}}><select value={zone} onChange={e=>setZone(e.target.value)} style={GXVC_CHAMP}>{succ.map(s=><option key={s.id} value={s.id}>{s.name||s.id}</option>)}</select>
-      <button className="btn sm" disabled={!zone} onClick={()=>setEdit({neuf:true})}>+ Ajouter un ticket</button></div></div>
+      <button className="btn sm" disabled={!zone} onClick={()=>setEdit({neuf:true})}>+ Ajouter un ticket</button>
+      <button className="btn sm ghost" disabled={!zone||liste===null||!!err} onClick={()=>setImporter(true)}>Importer les profils du routeur</button></div></div>
     {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
     <div style={{overflowX:"auto"}}><table><thead><tr><th>Profil du routeur</th><th>Nom affiché</th><th>Produit</th><th className="right">Prix</th><th>Temps</th><th>Vendable</th><th>Famille</th><th className="right">Ordre</th><th></th></tr></thead><tbody>
       {liste===null ? <tr><td colSpan={9} className="muted">Chargement…</td></tr> : liste.length===0 ? <tr><td colSpan={9} className="muted">Aucun ticket réglé pour cette zone : le téléphone n'aura aucune tuile.</td></tr> :
@@ -4066,6 +4176,7 @@ function GxvcProfils({dire,absent}){
     </tbody></table></div>
     <div className="muted" style={{fontSize:12,marginTop:8}}>Un ticket ne se supprime pas : décochez « Vendable » pour le retirer des téléphones.</div>
     {edit && <GxvcProfilForm zoneId={zone} p={edit.neuf?null:edit} onClose={()=>setEdit(null)} apres={()=>setN(x=>x+1)} dire={dire}/>}
+    {importer && zone && <GxvcImportProfils zoneId={zone} existants={liste} onClose={()=>setImporter(false)} apres={()=>setN(x=>x+1)} dire={dire}/>}
   </div>;
 }
 
