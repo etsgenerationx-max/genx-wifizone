@@ -2509,6 +2509,7 @@ const NAV=[
     {id:"inventory",label:"Inventaire",ic:"▦"},
     {id:"expenses",label:"Dépenses",ic:"◷"},
     {id:"gxv_centre",label:"Centre GEN X Vendeur",ic:"📱"}, // v1.9.0 : visible pour DOS seulement (voir canAccess)
+    {id:"gxv_config",label:"Configuration GEN X Vendeur",ic:"⚙️"}, // v1.10.0 : DOS seulement (décision du 14/12/2026)
   ]},
   {group:"Personnel",items:[
     {id:"employees",label:"Employés",ic:"◉"},
@@ -2688,6 +2689,7 @@ function hasPerm(db,user,permId){
 }
 // Un menu est-il autorisé ? Accepte soit un id de rôle (chaîne), soit un objet user.
 function canAccess(db,route,userOrRole){
+  if(route==="gxv_config") return !!(userOrRole&&typeof userOrRole==="object"&&userOrRole.role==="admin"); // v1.10.0 : Configuration GEN X Vendeur, DOS seul
   if(route==="gxv_centre") return !!(userOrRole&&typeof userOrRole==="object"&&userOrRole.role==="admin"); // v1.9.0 : Centre GEN X Vendeur réservé à DOS (Direction), jamais par permission de rôle
   if(typeof userOrRole==="string"){ return rolePerms(db,userOrRole).includes("access:"+route); }
   return hasPerm(db,userOrRole,"access:"+route);
@@ -3770,6 +3772,415 @@ function CentreGxv(){
   </div>;
 }
 
+/* ══════════════════════════════════════════════════════════════
+   v1.10.0 — CONFIGURATION GEN X VENDEUR (réservée à DOS : rôle « admin » = Direction)
+   Décisions écrites de DOS du 14/12/2026 :
+   - DOS SEUL règle les vendeurs (code PIN, zones), les routeurs, les tickets des zones et les réglages ;
+   - PAS de code de direction : la page s'ouvre avec l'accès de DOS à GENERATION X ;
+   - les responsables n'entrent pas ici : DOS leur crée un code qui sert seulement à mettre un
+     téléphone en service dans GEN X Vendeur.
+   - TOUS les appels passent par gxvConf() (une seule couche) : gxv_centre_conf_lire / gxv_centre_conf_ecrire
+     (script 2026-12-14_1900, exécuté par DOS le 14/12) ; « auteur » est ajouté à chaque écriture. Si elles ne répondent pas,
+     la page l'indique et ne fait rien. Aucune donnée dans db, aucun mutate().
+   ══════════════════════════════════════════════════════════════ */
+// Fonctions créées par le script 2026-12-14_1900_gxv_centre_sans_code.sql (exécuté par DOS le 14/12/2026)
+const GXV_CONF_FONCTIONS={lire:"gxv_centre_conf_lire",ecrire:"gxv_centre_conf_ecrire"};
+const GXV_CONF_ABSENT="Les fonctions de la base pour cette page ne répondent pas (script 2026-12-14_1900 absent ou annulé). Rien n'a été changé.";
+let GXV_CONF_AUTEUR="Direction"; // nom de l'utilisateur connecté, écrit au journal du centre (posé par CentreGxvConfig)
+async function gxvConf(sens,nom,donnees){
+  if(!sb) return {ok:false,message:"Base non disponible."};
+  const ecrire=sens==="ecrire";
+  const fn=ecrire?GXV_CONF_FONCTIONS.ecrire:GXV_CONF_FONCTIONS.lire;
+  const arg=ecrire?{p_action:nom,p_params:Object.assign({},donnees||{},{auteur:GXV_CONF_AUTEUR})}:{p_quoi:nom,p_filtres:donnees||{}};
+  try{
+    const r=await sb.rpc(fn,arg);
+    if(r.error){
+      const m=String(r.error.message||""), c=String(r.error.code||"");
+      if(c==="PGRST202"||c==="42883"||/Could not find the function|does not exist/i.test(m)) return {ok:false,absent:true,message:GXV_CONF_ABSENT};
+      if(c==="42501"||/permission denied/i.test(m)) return {ok:false,message:"Accès refusé par la base."};
+      return {ok:false,message:m||"Erreur de la base."};
+    }
+    return r.data||{ok:false,message:"Réponse vide."};
+  }catch(e){ return {ok:false,message:"Connexion impossible : vérifiez internet."}; }
+}
+const GXVC_CHAMP={padding:"8px 10px",border:"1.5px solid var(--line)",borderRadius:8,background:"var(--surface)",color:"var(--ink)"};
+function gxvcZoneNom(db,id){ const s=(db.succursales||[]).find(x=>x.id===id); return s?(s.name||id):(id||"—"); }
+function gxvcProduits(db,zoneId){
+  const suc=(db.succursales||[]).find(x=>x.id===zoneId);
+  const ann=suc?(db.annexes||[]).find(a=>a.id===suc.annexeId):null;
+  const tous=db.products||[];
+  const l=ann?tous.filter(p=>p.subsidiaryId===ann.subsidiaryId):[];
+  return l.length?l:tous;
+}
+// Bouton à deux temps (pas de confirm() du navigateur)
+function GxvcDeuxTemps({texte,confirmer,danger,disabled,onOk}){
+  const [arme,setArme]=useState(false);
+  useEffect(()=>{ if(!arme) return; const id=setTimeout(()=>setArme(false),6000); return ()=>clearTimeout(id); },[arme]);
+  if(!arme) return <button className={"btn sm"+(danger?" danger":" ghost")} disabled={disabled} onClick={()=>setArme(true)}>{texte}</button>;
+  return <button className={"btn sm"+(danger?" danger":"")} disabled={disabled} onClick={()=>{ setArme(false); onOk(); }}>{confirmer||"Confirmer"}</button>;
+}
+
+function GxvcFiche({vendeurId,nomInitial,onClose,apres,dire}){
+  const {db}=useApp();
+  const [vv,setVv]=useState(null);
+  const [zones,setZones]=useState([]);
+  const [profils,setProfils]=useState([]);
+  const [sel,setSel]=useState(null);
+  const [pin1,setPin1]=useState(""); const [pin2,setPin2]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [err,setErr]=useState("");
+  const recharger=React.useCallback(async()=>{
+    const r=await gxvConf("lire","vendeurs",{vendeur_id:vendeurId});
+    if(r&&r.ok&&r.vendeurs&&r.vendeurs[0]){ setVv(r.vendeurs[0]); setErr(""); return r.vendeurs[0]; }
+    setErr((r&&r.message)||"Lecture impossible."); return null;
+  },[vendeurId]);
+  useEffect(()=>{
+    let fini=false;
+    (async()=>{
+      const v=await recharger();
+      const z=await gxvConf("lire","zones",{});
+      if(fini) return;
+      if(z&&z.ok) setZones(z.zones||[]);
+      // tickets de toutes les zones (pour les tickets interdits) : un seul appel, chaque ligne porte zone_id
+      const p=await gxvConf("lire","profils",{});
+      if(fini) return;
+      if(p&&p.ok) setProfils(p.profils||[]);
+      if(v){
+        const m={};
+        (v.zones||[]).forEach(x=>{ m[x.zone_id]={autorisee:!!x.autorisee,par_defaut:!!x.par_defaut,profils_interdits:(x.profils_interdits||[]).slice(),existe:true}; });
+        if(!(v.zones||[]).length&&v.zone) m[v.zone]={autorisee:true,par_defaut:true,profils_interdits:[],existe:false};
+        setSel(m);
+      }
+    })();
+    return ()=>{ fini=true; };
+  },[vendeurId,recharger]);
+  const faire=async(action,params,okTexte)=>{
+    setBusy(true);
+    const r=await gxvConf("ecrire",action,params);
+    setBusy(false);
+    if(r&&r.ok){ dire(okTexte); await recharger(); apres(); return true; }
+    dire("Refusé : "+((r&&r.message)||"erreur inconnue"),true); return false;
+  };
+  const v=vv||{};
+  const nom=v.nom||nomInitial||"Vendeur";
+  const pinOk=/^\d{4,8}$/.test(pin1)&&pin1===pin2;
+  const pinFacile=/^(\d)\1+$/.test(pin1)||"0123456789".indexOf(pin1)>=0||"9876543210".indexOf(pin1)>=0;
+  const changeZone=(id,cle,val)=>setSel(s=>{ const n=Object.assign({},s); const z=Object.assign({autorisee:false,par_defaut:false,profils_interdits:[]},n[id]||{});
+    if(cle==="par_defaut"){ Object.keys(n).forEach(k=>{ n[k]=Object.assign({},n[k],{par_defaut:false}); }); z.par_defaut=true; z.autorisee=true; }
+    else z[cle]=val;
+    if(cle==="autorisee"&&!val) z.par_defaut=false;
+    n[id]=z; return n; });
+  const interdit=(id,profil,oui)=>setSel(s=>{ const n=Object.assign({},s); const z=Object.assign({autorisee:true,par_defaut:false,profils_interdits:[]},n[id]||{});
+    const l=(z.profils_interdits||[]).filter(x=>x!==profil); if(oui) l.push(profil); z.profils_interdits=l; n[id]=z; return n; });
+  const enregistrerZones=()=>{
+    const liste=Object.keys(sel||{}).filter(k=>sel[k].autorisee||sel[k].existe).map(k=>({zone_id:k,autorisee:!!sel[k].autorisee,par_defaut:!!(sel[k].autorisee&&sel[k].par_defaut),profils_interdits:sel[k].profils_interdits||[]}));
+    faire("vendeur_zones",{vendeur_id:vendeurId,zones:liste},"Zones enregistrées. Elles s'appliquent à la prochaine connexion du vendeur.");
+  };
+  return <Modal title={"Vendeur — "+nom} onClose={()=>{ if(!busy) onClose(); }} wide style={{maxWidth:900}}>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div className="muted" style={{fontSize:13,marginBottom:12}}>{"Zone de sa fiche : "+(v.zone_nom||gxvcZoneNom(db,v.zone))+(v.actif===false?" · désactivé dans GENERATION X (écran Employés)":"")+" · dernière connexion : "+gxvDateHeure(v.derniere_connexion)}</div>
+
+    <div className="card card-pad" style={{marginBottom:12}}>
+      <div className="sec-title"><h2>Code PIN</h2></div>
+      <div style={{fontSize:13.5,marginBottom:8}}>{v.pin_bloque?<b style={{color:"var(--danger)"}}>Bloqué après 5 PIN faux</b>:v.pin_defini?("Défini"+(v.pin_modifie_le?" le "+gxvDateHeure(v.pin_modifie_le):"")+(v.pin_essais?" · "+v.pin_essais+" erreur(s) en cours":"")):<b>Pas encore défini : le vendeur ne peut pas se connecter.</b>}</div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+        <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin1} onChange={e=>setPin1(e.target.value.replace(/\D/g,""))} placeholder="Nouveau PIN (4 à 8 chiffres)" style={GXVC_CHAMP}/>
+        <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin2} onChange={e=>setPin2(e.target.value.replace(/\D/g,""))} placeholder="Retapez le PIN" style={GXVC_CHAMP}/>
+        <button className="btn sm" disabled={busy||!pinOk} onClick={async()=>{ if(await faire("vendeur_pin",{vendeur_id:vendeurId,pin:pin1},"Nouveau PIN enregistré (et débloqué). Donnez-le au vendeur de vive voix.")){ setPin1(""); setPin2(""); } }}>Enregistrer le PIN</button>
+        {v.pin_bloque && <button className="btn sm" style={{background:"var(--ok)"}} disabled={busy} onClick={()=>faire("vendeur_debloquer_pin",{vendeur_id:vendeurId},"PIN débloqué.")}>Débloquer le PIN</button>}
+      </div>
+      {pin1.length>=4&&pin2.length>=4&&pin1!==pin2 && <div className="tag red" style={{marginTop:8}}>Les deux PIN sont différents.</div>}
+      {pinOk&&pinFacile && <div className="tag" style={{marginTop:8,background:"#FFF4E5",color:"#8A5A00"}}>PIN trop facile à deviner (ex. 0000, 1234) : choisissez-en un autre si possible.</div>}
+      <div className="muted" style={{fontSize:12,marginTop:8}}>Le PIN n'est jamais réaffiché : la base n'en garde qu'une empreinte. Un PIN oublié se remplace.</div>
+    </div>
+
+    <div className="card card-pad" style={{marginBottom:12}}>
+      <div className="sec-title"><h2>Zones permises et tickets interdits</h2></div>
+      {sel===null ? <div className="muted">Chargement…</div> : <>
+        <div className="muted" style={{fontSize:12.5,marginBottom:8}}>Sans zone cochée, le vendeur vend dans la zone de sa fiche. Seules les zones dont le routeur est réglé (onglet « Zones et routeurs ») apparaissent sur son téléphone.</div>
+        {zones.map(z=>{ const s=(sel||{})[z.zone_id]||{}; const pz=profils.filter(p=>p.zone_id===z.zone_id&&p.vendable);
+          return <div key={z.zone_id} style={{borderTop:"1px solid var(--line)",padding:"8px 0"}}>
+            <div style={{display:"flex",gap:16,flexWrap:"wrap",alignItems:"center"}}>
+              <label style={{display:"flex",gap:6,alignItems:"center",fontWeight:600,minWidth:180}}><input type="checkbox" checked={!!s.autorisee} onChange={e=>changeZone(z.zone_id,"autorisee",e.target.checked)}/>{z.succursale||z.zone_id}</label>
+              <label style={{display:"flex",gap:6,alignItems:"center",fontSize:13}}><input type="radio" name={"defaut-"+vendeurId} checked={!!(s.autorisee&&s.par_defaut)} onChange={()=>changeZone(z.zone_id,"par_defaut",true)}/>zone par défaut</label>
+              {!z.configuree && <span className="muted" style={{fontSize:12}}>routeur pas encore réglé</span>}
+            </div>
+            {s.autorisee && pz.length>0 && <div style={{display:"flex",gap:12,flexWrap:"wrap",marginTop:6,paddingLeft:24,fontSize:13}}>
+              <span className="muted">Interdire :</span>
+              {pz.map(p=><label key={p.profil} style={{display:"flex",gap:4,alignItems:"center"}}><input type="checkbox" checked={(s.profils_interdits||[]).includes(p.profil)} onChange={e=>interdit(z.zone_id,p.profil,e.target.checked)}/>{(p.libelle||p.profil)+" ("+fcfa(p.prix)+")"}</label>)}
+            </div>}
+          </div>; })}
+        <button className="btn sm" style={{marginTop:10}} disabled={busy} onClick={enregistrerZones}>Enregistrer les zones</button>
+      </>}
+    </div>
+
+    <div className="card card-pad">
+      <div className="sec-title"><h2>Téléphones mis en service</h2></div>
+      {(v.appareils||[]).length===0 ? <div className="muted" style={{fontSize:13}}>Aucun téléphone mis en service avec la nouvelle connexion.</div> :
+        (v.appareils||[]).map(a=><div key={a.appareil_id} style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"6px 0"}}>
+          <span className="mono">{a.appareil_id}</span><span className="muted" style={{fontSize:12.5}}>{"depuis le "+gxvDateHeure(a.mis_en_service_le)}</span>
+          <GxvcDeuxTemps texte="Retirer ce téléphone" confirmer="Confirmer le retrait" danger disabled={busy} onOk={()=>faire("appareil_retirer",{appareil_id:a.appareil_id},"Téléphone retiré : il devra être remis en service par un responsable.")}/>
+        </div>)}
+      <div style={{marginTop:10,display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+        <GxvcDeuxTemps texte="Déconnecter maintenant" confirmer="Confirmer la déconnexion" disabled={busy} onOk={()=>faire("vendeur_deconnecter",{vendeur_id:vendeurId},"Vendeur déconnecté : il retape son PIN et reçoit les nouveaux réglages.")}/>
+        <span className="muted" style={{fontSize:12}}>Pour appliquer tout de suite un changement (le vendeur retape son PIN).</span>
+      </div>
+    </div>
+  </Modal>;
+}
+
+function GxvcVendeurs({dire,absent}){
+  const {db}=useApp();
+  const [texte,setTexte]=useState(""); const [zone,setZone]=useState("");
+  const [liste,setListe]=useState(null); const [err,setErr]=useState(""); const [n,setN]=useState(0);
+  const [fiche,setFiche]=useState(null);
+  useEffect(()=>{
+    let fini=false; const f={}; if(texte.trim().length>=2) f.texte=texte.trim(); if(zone) f.zone=zone;
+    const id=setTimeout(()=>{ gxvConf("lire","vendeurs",f).then(r=>{ if(fini) return; if(r&&r.ok){ setListe(r.vendeurs||[]); setErr(""); } else { setListe([]); setErr((r&&r.message)||"Lecture impossible."); if(r&&r.absent) absent(); } }); },300);
+    return ()=>{ fini=true; clearTimeout(id); };
+  },[texte,zone,n]);
+  return <div className="card card-pad">
+    <div className="sec-title"><h2>Vendeurs : code PIN et zones</h2><button className="btn sm ghost" onClick={()=>setN(x=>x+1)}>↻ Actualiser</button></div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
+      <input value={texte} onChange={e=>setTexte(e.target.value)} placeholder="Chercher un vendeur (2 lettres au moins)…" style={Object.assign({flex:1,minWidth:200},GXVC_CHAMP)}/>
+      <select value={zone} onChange={e=>setZone(e.target.value)} style={GXVC_CHAMP}><option value="">Toutes les zones</option>{(db.succursales||[]).map(s=><option key={s.id} value={s.id}>{s.name||s.id}</option>)}</select>
+    </div>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div style={{overflowX:"auto"}}><table><thead><tr><th>Vendeur</th><th>Zone (fiche)</th><th>Code PIN</th><th>Zones permises</th><th className="right">Téléphones</th><th>Dernière connexion</th></tr></thead><tbody>
+      {liste===null ? <tr><td colSpan={6} className="muted">Chargement…</td></tr> : liste.length===0 ? <tr><td colSpan={6} className="muted">Aucun vendeur.</td></tr> :
+        liste.map(v=><tr key={v.vendeur_id} style={{cursor:"pointer",opacity:v.actif===false?.55:1}} onClick={()=>setFiche(v)}>
+          <td><b>{v.nom}</b>{v.actif===false?<span className="muted"> (désactivé)</span>:null}</td><td>{v.zone_nom||"—"}</td>
+          <td>{v.pin_bloque?<span style={{color:"var(--danger)",fontWeight:600}}>bloqué</span>:v.pin_defini?"✓ défini":<span className="muted">pas défini</span>}</td>
+          <td style={{whiteSpace:"normal"}}>{(v.zones||[]).filter(z=>z.autorisee).length?(v.zones||[]).filter(z=>z.autorisee).map(z=>gxvcZoneNom(db,z.zone_id)+(z.par_defaut?" ★":"")).join(", "):<span className="muted">zone de sa fiche</span>}</td>
+          <td className="right">{(v.appareils||[]).length||"—"}</td><td className="nowrap">{gxvIlYa(v.derniere_connexion)}</td>
+        </tr>)}
+    </tbody></table></div>
+    <div className="muted" style={{fontSize:12,marginTop:8}}>Touchez un vendeur pour donner ou changer son code PIN, le débloquer, choisir ses zones et ses tickets interdits, ou retirer son téléphone.</div>
+    {fiche && <GxvcFiche vendeurId={fiche.vendeur_id} nomInitial={fiche.nom} onClose={()=>setFiche(null)} apres={()=>setN(x=>x+1)} dire={dire}/>}
+  </div>;
+}
+
+function GxvcZoneForm({z,onClose,apres,dire}){
+  const [f,setF]=useState({nom_affiche:z.nom_affiche||"",ip_locale:z.ip||"",port:z.port||8728,identite:z.identite||"",page_connexion:z.page||"",
+    routeur_utilisateur:z.utilisateur||"",routeur_mot_de_passe:"",active:z.configuree?!!z.active:true});
+  const [busy,setBusy]=useState(false);
+  const set=(k,v)=>setF(x=>Object.assign({},x,{[k]:v}));
+  const ipOk=!f.ip_locale||/^[A-Za-z0-9.-]{1,64}$/.test(f.ip_locale.trim());
+  const portOk=Number(f.port)>=1&&Number(f.port)<=65535;
+  const enregistrer=async()=>{
+    setBusy(true);
+    const p={zone_id:z.zone_id,nom_affiche:f.nom_affiche.trim(),ip_locale:f.ip_locale.trim(),port:Number(f.port),identite:f.identite.trim(),
+      page_connexion:f.page_connexion.trim(),routeur_utilisateur:f.routeur_utilisateur.trim(),active:!!f.active};
+    if(f.routeur_mot_de_passe) p.routeur_mot_de_passe=f.routeur_mot_de_passe;   // absent = inchangé
+    const r=await gxvConf("ecrire","zone_enregistrer",p);
+    setBusy(false);
+    if(r&&r.ok){ dire("Routeur de "+(z.succursale||z.zone_id)+" enregistré."); apres(); onClose(); }
+    else dire("Refusé : "+((r&&r.message)||"erreur inconnue"),true);
+  };
+  return <Modal title={"Routeur — "+(z.succursale||z.zone_id)} onClose={()=>{ if(!busy) onClose(); }} foot={<>
+      <button className="btn ghost" onClick={onClose} disabled={busy}>Annuler</button>
+      <button className="btn" disabled={busy||!ipOk||!portOk} onClick={enregistrer}>{busy?"Enregistrement…":"Enregistrer"}</button></>}>
+    <Field label="Nom affiché sur le téléphone"><input value={f.nom_affiche} maxLength={40} onChange={e=>set("nom_affiche",e.target.value)} placeholder={z.succursale||""}/></Field>
+    <Field label="Adresse locale du routeur" hint="Ex. 10.10.10.1 (réseau WiFi de la zone)"><input value={f.ip_locale} onChange={e=>set("ip_locale",e.target.value)}/></Field>
+    {!ipOk && <div className="tag red">Adresse refusée : chiffres, lettres, points et tirets seulement.</div>}
+    <Field label="Port de l'API"><input type="number" value={f.port} onChange={e=>set("port",e.target.value)}/></Field>
+    <Field label="Nom du routeur (vérifié à la connexion)" hint="Plusieurs zones ont la même adresse locale : ce nom évite de vendre sur le mauvais routeur."><input value={f.identite} maxLength={64} onChange={e=>set("identite",e.target.value)}/></Field>
+    <Field label="Page de connexion (pour le QR code)"><input value={f.page_connexion} maxLength={100} onChange={e=>set("page_connexion",e.target.value)}/></Field>
+    <Field label="Compte du routeur réservé à l'application"><input value={f.routeur_utilisateur} maxLength={64} onChange={e=>set("routeur_utilisateur",e.target.value)}/></Field>
+    <Field label={"Mot de passe de ce compte"+(z.mot_de_passe_defini?" (défini le "+gxvDateHeure(z.mot_de_passe_modifie_le)+")":" (PAS ENCORE DÉFINI)")} hint="À écriture seule : il ne sera jamais réaffiché. Laissez vide pour le garder tel quel.">
+      <input type="password" autoComplete="new-password" value={f.routeur_mot_de_passe} onChange={e=>set("routeur_mot_de_passe",e.target.value)}/></Field>
+    <label style={{display:"flex",gap:8,alignItems:"center",marginTop:6}}><input type="checkbox" checked={!!f.active} onChange={e=>set("active",e.target.checked)}/>Zone active (proposée aux téléphones)</label>
+    <div className="muted" style={{fontSize:12,marginTop:10}}>Le mot de passe n'est envoyé qu'aux téléphones mis en service, après un PIN juste, et gardé en mémoire seulement. Utilisez le compte à droits réduits réglé par le technicien, jamais le compte admin du routeur.</div>
+  </Modal>;
+}
+function GxvcZones({dire,absent}){
+  const [liste,setListe]=useState(null); const [err,setErr]=useState(""); const [n,setN]=useState(0); const [edit,setEdit]=useState(null);
+  useEffect(()=>{ let fini=false; gxvConf("lire","zones",{}).then(r=>{ if(fini) return; if(r&&r.ok){ setListe(r.zones||[]); setErr(""); } else { setListe([]); setErr((r&&r.message)||"Lecture impossible."); if(r&&r.absent) absent(); } }); return ()=>{ fini=true; }; },[n]);
+  return <div className="card card-pad">
+    <div className="sec-title"><h2>Zones et routeurs</h2><button className="btn sm ghost" onClick={()=>setN(x=>x+1)}>↻ Actualiser</button></div>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div style={{overflowX:"auto"}}><table><thead><tr><th>Zone</th><th>Adresse</th><th>Nom du routeur</th><th>Compte</th><th>Mot de passe</th><th>État</th><th>Modifié</th><th></th></tr></thead><tbody>
+      {liste===null ? <tr><td colSpan={8} className="muted">Chargement…</td></tr> : liste.length===0 ? <tr><td colSpan={8} className="muted">Aucune zone.</td></tr> :
+        liste.map(z=><tr key={z.zone_id}>
+          <td><b>{z.succursale||z.zone_id}</b>{z.nom_affiche&&z.nom_affiche!==z.succursale?<div className="muted" style={{fontSize:12}}>{"affiché : "+z.nom_affiche}</div>:null}</td>
+          <td className="mono">{z.ip?z.ip+":"+(z.port||8728):"—"}</td><td>{z.identite||"—"}</td><td>{z.utilisateur||"—"}</td>
+          <td>{z.mot_de_passe_defini?"✓ défini":<span style={{color:"var(--danger)"}}>non défini</span>}</td>
+          <td>{!z.configuree?<span className="muted">pas réglée</span>:z.active?"active":"inactive"}</td>
+          <td className="nowrap" style={{fontSize:12.5}}>{z.modifie_le?gxvDateHeure(z.modifie_le)+(z.modifie_par?" · "+z.modifie_par:""):"—"}</td>
+          <td><button className="btn sm ghost" onClick={()=>setEdit(z)}>Régler</button></td>
+        </tr>)}
+    </tbody></table></div>
+    {edit && <GxvcZoneForm z={edit} onClose={()=>setEdit(null)} apres={()=>setN(x=>x+1)} dire={dire}/>}
+  </div>;
+}
+
+function GxvcProfilForm({zoneId,p,onClose,apres,dire}){
+  const {db}=useApp();
+  const neuf=!p;
+  const [f,setF]=useState({profil:p?p.profil:"",produit_id:(p&&p.produit_id)||"",prix:p?p.prix:0,libelle:(p&&p.libelle)||"",limite:(p&&p.limite)||"",vendable:p?!!p.vendable:true,famille:p?!!p.famille:false,ordre:p?(p.ordre||0):0});
+  const [busy,setBusy]=useState(false);
+  const set=(k,v)=>setF(x=>Object.assign({},x,{[k]:v}));
+  const prods=gxvcProduits(db,zoneId);
+  const ok=!!f.profil.trim()&&Number(f.prix)>=0&&!!f.produit_id;
+  const enregistrer=async()=>{
+    setBusy(true);
+    const r=await gxvConf("ecrire","profil_enregistrer",{zone_id:zoneId,profil:f.profil.trim(),produit_id:f.produit_id,prix:Number(f.prix)||0,libelle:f.libelle.trim(),limite:String(f.limite||"").trim(),vendable:!!f.vendable,famille:!!f.famille,ordre:Number(f.ordre)||0});
+    setBusy(false);
+    if(r&&r.ok){ dire("Ticket « "+f.profil.trim()+" » enregistré."); apres(); onClose(); }
+    else dire("Refusé : "+((r&&r.message)||"erreur inconnue"),true);
+  };
+  return <Modal title={(neuf?"Nouveau ticket — ":"Ticket — ")+gxvcZoneNom(db,zoneId)} onClose={()=>{ if(!busy) onClose(); }} foot={<>
+      <button className="btn ghost" onClick={onClose} disabled={busy}>Annuler</button>
+      <button className="btn" disabled={busy||!ok} onClick={enregistrer}>{busy?"Enregistrement…":"Enregistrer"}</button></>}>
+    <Field label="Profil du routeur (nom exact dans Mikhmon)"><input value={f.profil} maxLength={64} disabled={!neuf} onChange={e=>set("profil",e.target.value)}/></Field>
+    <Field label="Produit GENERATION X (pour l'inventaire)"><select value={f.produit_id} onChange={e=>{ const pr=prods.find(x=>x.id===e.target.value); setF(x=>Object.assign({},x,{produit_id:e.target.value},(pr&&!Number(x.prix))?{prix:pr.price||0}:{},(pr&&!x.libelle)?{libelle:pr.name||""}:{})); }}>
+      <option value="">— choisir —</option>{prods.map(x=><option key={x.id} value={x.id}>{(x.name||x.id)+(x.price!=null?" ("+fcfa(x.price)+")":"")}</option>)}</select></Field>
+    <Field label="Prix (F)"><input type="number" value={f.prix} onChange={e=>set("prix",e.target.value)}/></Field>
+    <Field label="Nom affiché au vendeur" hint="Ex. 10 heures"><input value={f.libelle} maxLength={40} onChange={e=>set("libelle",e.target.value)}/></Field>
+    <Field label="Temps de connexion" hint="Ex. 10h. Vide = comme les tickets déjà sur le routeur."><input value={f.limite} maxLength={20} onChange={e=>set("limite",e.target.value)}/></Field>
+    <Field label="Ordre d'affichage"><input type="number" value={f.ordre} onChange={e=>set("ordre",e.target.value)}/></Field>
+    <label style={{display:"flex",gap:8,alignItems:"center"}}><input type="checkbox" checked={!!f.vendable} onChange={e=>set("vendable",e.target.checked)}/>Vendable</label>
+    <label style={{display:"flex",gap:8,alignItems:"center",marginTop:6}}><input type="checkbox" checked={!!f.famille} onChange={e=>set("famille",e.target.checked)}/>Ticket famille (seulement pour les vendeurs autorisés aux tickets famille)</label>
+  </Modal>;
+}
+function GxvcProfils({dire,absent}){
+  const {db}=useApp();
+  const succ=db.succursales||[];
+  const [zone,setZone]=useState(succ[0]?succ[0].id:""); const [liste,setListe]=useState(null); const [err,setErr]=useState(""); const [n,setN]=useState(0); const [edit,setEdit]=useState(null);
+  useEffect(()=>{ if(!zone&&succ.length) setZone(succ[0].id); },[succ.length]);
+  useEffect(()=>{ if(!zone) return; let fini=false; setListe(null);
+    gxvConf("lire","profils",{zone:zone}).then(r=>{ if(fini) return; if(r&&r.ok){ setListe(r.profils||[]); setErr(""); } else { setListe([]); setErr((r&&r.message)||"Lecture impossible."); if(r&&r.absent) absent(); } });
+    return ()=>{ fini=true; }; },[zone,n]);
+  const prodNom=(id)=>{ const p=(db.products||[]).find(x=>x.id===id); return p?p.name:(id||"—"); };
+  return <div className="card card-pad">
+    <div className="sec-title"><h2>Tickets des zones</h2>
+      <div style={{display:"flex",gap:8}}><select value={zone} onChange={e=>setZone(e.target.value)} style={GXVC_CHAMP}>{succ.map(s=><option key={s.id} value={s.id}>{s.name||s.id}</option>)}</select>
+      <button className="btn sm" disabled={!zone} onClick={()=>setEdit({neuf:true})}>+ Ajouter un ticket</button></div></div>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div style={{overflowX:"auto"}}><table><thead><tr><th>Profil du routeur</th><th>Nom affiché</th><th>Produit</th><th className="right">Prix</th><th>Temps</th><th>Vendable</th><th>Famille</th><th className="right">Ordre</th><th></th></tr></thead><tbody>
+      {liste===null ? <tr><td colSpan={9} className="muted">Chargement…</td></tr> : liste.length===0 ? <tr><td colSpan={9} className="muted">Aucun ticket réglé pour cette zone : le téléphone n'aura aucune tuile.</td></tr> :
+        liste.map(p=><tr key={p.profil} style={{opacity:p.vendable?1:.55}}>
+          <td className="mono">{p.profil}</td><td>{p.libelle||"—"}</td><td>{prodNom(p.produit_id)}</td><td className="right mono">{fcfa(p.prix)}</td>
+          <td>{p.limite||"auto"}</td><td>{p.vendable?"oui":"non"}</td><td>{p.famille?"oui":"—"}</td><td className="right">{p.ordre}</td>
+          <td><button className="btn sm ghost" onClick={()=>setEdit(p)}>Modifier</button></td></tr>)}
+    </tbody></table></div>
+    <div className="muted" style={{fontSize:12,marginTop:8}}>Un ticket ne se supprime pas : décochez « Vendable » pour le retirer des téléphones.</div>
+    {edit && <GxvcProfilForm zoneId={zone} p={edit.neuf?null:edit} onClose={()=>setEdit(null)} apres={()=>setN(x=>x+1)} dire={dire}/>}
+  </div>;
+}
+
+function GxvcRespForm({r,onClose,apres,dire}){
+  const {db}=useApp();
+  const neuf=!r;
+  const [nom,setNom]=useState(""); const [emp,setEmp]=useState(""); const [c1,setC1]=useState(""); const [c2,setC2]=useState("");
+  const [busy,setBusy]=useState(false);
+  const ok=/^\d{6}$/.test(c1)&&c1===c2&&(!neuf||!!nom.trim());
+  const emps=(db.employees||[]).filter(e=>e.active!==false&&e.role!=="vendeur");
+  const enregistrer=async()=>{
+    setBusy(true);
+    const res=neuf?await gxvConf("ecrire","responsable_creer",{nom:nom.trim(),employee_id:emp||null,code:c1}):await gxvConf("ecrire","responsable_code",{responsable_id:r.responsable_id,code:c1});
+    setBusy(false);
+    if(res&&res.ok){ dire(neuf?"Responsable créé. Donnez-lui son code de vive voix : il ne sera plus jamais affiché.":"Nouveau code enregistré."); apres(); onClose(); }
+    else dire("Refusé : "+((res&&res.message)||"erreur inconnue"),true);
+  };
+  return <Modal title={neuf?"Nouveau responsable":"Nouveau code — "+r.nom} onClose={()=>{ if(!busy) onClose(); }} foot={<>
+      <button className="btn ghost" onClick={onClose} disabled={busy}>Annuler</button>
+      <button className="btn" disabled={busy||!ok} onClick={enregistrer}>{busy?"Enregistrement…":"Enregistrer"}</button></>}>
+    {neuf && <Field label="Nom du responsable"><input value={nom} maxLength={80} onChange={e=>setNom(e.target.value)}/></Field>}
+    {neuf && <Field label="Fiche employé (facultatif)"><select value={emp} onChange={e=>{ setEmp(e.target.value); const x=emps.find(y=>y.id===e.target.value); if(x&&!nom.trim()) setNom(x.name||""); }}><option value="">— aucune —</option>{emps.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>}
+    <Field label="Code à 6 chiffres" hint="Différent des autres codes. Il sert seulement à mettre un téléphone en service et à ouvrir les réglages du téléphone."><input type="password" inputMode="numeric" autoComplete="new-password" maxLength={6} value={c1} onChange={e=>setC1(e.target.value.replace(/\D/g,""))}/></Field>
+    <Field label="Retapez le code"><input type="password" inputMode="numeric" autoComplete="new-password" maxLength={6} value={c2} onChange={e=>setC2(e.target.value.replace(/\D/g,""))}/></Field>
+    {c1.length===6&&c2.length===6&&c1!==c2 && <div className="tag red">Les deux codes sont différents.</div>}
+  </Modal>;
+}
+function GxvcResponsables({dire,absent}){
+  const {db}=useApp();
+  const [liste,setListe]=useState(null); const [err,setErr]=useState(""); const [n,setN]=useState(0); const [edit,setEdit]=useState(null); const [busy,setBusy]=useState(false);
+  useEffect(()=>{ let fini=false; gxvConf("lire","responsables",{}).then(r=>{ if(fini) return; if(r&&r.ok){ setListe(r.responsables||[]); setErr(""); } else { setListe([]); setErr((r&&r.message)||"Lecture impossible."); if(r&&r.absent) absent(); } }); return ()=>{ fini=true; }; },[n]);
+  const actif=async(r,val)=>{ setBusy(true); const res=await gxvConf("ecrire","responsable_actif",{responsable_id:r.responsable_id,actif:val}); setBusy(false);
+    if(res&&res.ok){ dire(val?"Responsable réactivé.":"Responsable désactivé : son code ne marche plus."); setN(x=>x+1); } else dire("Refusé : "+((res&&res.message)||"erreur inconnue"),true); };
+  const empNom=(id)=>{ const e=(db.employees||[]).find(x=>x.id===id); return e?e.name:"—"; };
+  return <div className="card card-pad">
+    <div className="sec-title"><h2>Codes des responsables</h2><button className="btn sm" onClick={()=>setEdit({neuf:true})}>+ Nouveau responsable</button></div>
+    <div className="muted" style={{fontSize:12.5,marginBottom:10}}>Un responsable n'entre pas dans cette page : son code sert seulement, sur le téléphone, à le mettre en service (choisir le vendeur) et à ouvrir ses réglages (imprimante). Les codes ne sont jamais réaffichés.</div>
+    {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+    <div style={{overflowX:"auto"}}><table><thead><tr><th>Responsable</th><th>Fiche employé</th><th>État</th><th>Créé le</th><th>Code changé le</th><th></th></tr></thead><tbody>
+      {liste===null ? <tr><td colSpan={6} className="muted">Chargement…</td></tr> : liste.length===0 ? <tr><td colSpan={6} className="muted">Aucun responsable : aucun téléphone ne peut encore être mis en service.</td></tr> :
+        liste.map(r=><tr key={r.responsable_id} style={{opacity:r.actif?1:.55}}>
+          <td><b>{r.nom}</b></td><td>{r.employee_id?empNom(r.employee_id):"—"}</td><td>{r.actif?"actif":"désactivé"}</td>
+          <td className="nowrap">{gxvDate(r.cree_le)}</td><td className="nowrap">{gxvDateHeure(r.code_modifie_le)}</td>
+          <td className="nowrap"><div style={{display:"flex",gap:6}}><button className="btn sm ghost" disabled={busy} onClick={()=>setEdit(r)}>Nouveau code</button>
+            {r.actif ? <GxvcDeuxTemps texte="Désactiver" confirmer="Confirmer" danger disabled={busy} onOk={()=>actif(r,false)}/> : <button className="btn sm" style={{background:"var(--ok)"}} disabled={busy} onClick={()=>actif(r,true)}>Réactiver</button>}</div></td>
+        </tr>)}
+    </tbody></table></div>
+    {edit && <GxvcRespForm r={edit.neuf?null:edit} onClose={()=>setEdit(null)} apres={()=>setN(x=>x+1)} dire={dire}/>}
+  </div>;
+}
+
+function GxvcGenerale({dire,absent}){
+  const [f,setF]=useState(null); const [info,setInfo]=useState(null); const [err,setErr]=useState(""); const [busy,setBusy]=useState(false); const [n,setN]=useState(0);
+  const [essais,setEssais]=useState(null);
+  useEffect(()=>{ let fini=false;
+    gxvConf("lire","generale",{}).then(r=>{ if(fini) return; if(r&&r.ok){ const g=r.generale||r; setF({message_whatsapp:g.message_whatsapp||"",coupure_minutes:g.coupure_minutes||6}); setInfo(g); setErr(""); } else { setF({message_whatsapp:"",coupure_minutes:6}); setErr((r&&r.message)||"Lecture impossible."); if(r&&r.absent) absent(); } });
+    gxvConf("lire","essais",{}).then(r=>{ if(!fini) setEssais(r&&r.ok?(r.essais||[]):[]); });
+    return ()=>{ fini=true; }; },[n]);
+  const cOk=!!f&&Number(f.coupure_minutes)>=1&&Number(f.coupure_minutes)<=120;
+  const enregistrer=async()=>{ setBusy(true); const r=await gxvConf("ecrire","generale",{message_whatsapp:f.message_whatsapp,coupure_minutes:Number(f.coupure_minutes)}); setBusy(false);
+    if(r&&r.ok){ dire("Réglages généraux enregistrés."); setN(x=>x+1); } else dire("Refusé : "+((r&&r.message)||"erreur inconnue"),true); };
+  return <div style={{display:"flex",flexDirection:"column",gap:14}}>
+    <div className="card card-pad">
+      <div className="sec-title"><h2>Réglages généraux des téléphones</h2></div>
+      {err && <div className="tag red" style={{marginBottom:10}}>{err}</div>}
+      {f===null ? <div className="muted">Chargement…</div> : <>
+        <Field label="Message WhatsApp envoyé avec le ticket" hint="Vide = message par défaut du téléphone.">
+          <textarea rows={4} maxLength={500} value={f.message_whatsapp} onChange={e=>setF(Object.assign({},f,{message_whatsapp:e.target.value}))}/></Field>
+        <Field label="Coupure de la vente sans internet (minutes)" hint="Décision du 09/12 : 6 minutes. Entre 1 et 120."><input type="number" value={f.coupure_minutes} onChange={e=>setF(Object.assign({},f,{coupure_minutes:e.target.value}))}/></Field>
+        <button className="btn" disabled={busy||!cOk} onClick={enregistrer}>{busy?"Enregistrement…":"Enregistrer"}</button>
+        {info&&info.modifie_le && <div className="muted" style={{fontSize:12,marginTop:8}}>{"Modifié le "+gxvDateHeure(info.modifie_le)+(info.modifie_par?" par "+info.modifie_par:"")}</div>}
+      </>}
+    </div>
+    <div className="card card-pad">
+      <div className="sec-title"><h2>Codes et PIN faux</h2><span className="hint">derniers essais</span></div>
+      <div style={{overflowX:"auto"}}><table><thead><tr><th>Date</th><th>Sorte</th><th>Téléphone</th><th>Vendeur</th></tr></thead><tbody>
+        {essais===null ? <tr><td colSpan={4} className="muted">Chargement…</td></tr> : essais.length===0 ? <tr><td colSpan={4} className="muted">Aucun.</td></tr> :
+          essais.map((x,i)=><tr key={i}><td className="nowrap">{gxvDateHeure(x.cree_le)}</td><td>{x.sorte==="pin"?"PIN vendeur":"code responsable"}</td><td className="mono">{x.source||x.appareil_id||"—"}</td><td>{x.vendeur_nom||x.vendeur_id||"—"}</td></tr>)}
+      </tbody></table></div>
+    </div>
+  </div>;
+}
+
+function CentreGxvConfig(){
+  const {user}=useApp();
+  const [onglet,setOnglet]=useState("vendeurs");
+  const [toast,setToast]=useState(null);
+  const [absent,setAbsent]=useState(false);
+  useEffect(()=>{ if(!toast) return; const id=setTimeout(()=>setToast(null),6000); return ()=>clearTimeout(id); },[toast]);
+  // Double sécurité : rien ne s'affiche pour un autre rôle que la Direction.
+  if(!user||user.role!=="admin") return null;
+  GXV_CONF_AUTEUR=String(user.name||user.login||"Direction").slice(0,40);
+  const dire=(t,err)=>setToast({t:t,err:!!err});
+  const signaler=()=>setAbsent(true);
+  const ONGLETS=[["vendeurs","Vendeurs"],["zones","Zones et routeurs"],["profils","Tickets des zones"],["resp","Codes des responsables"],["generale","Réglages généraux"]];
+  return <div style={{display:"flex",flexDirection:"column",gap:16}}>
+    <div style={{background:"linear-gradient(135deg,var(--brand),var(--brand-2))",color:"#fff",borderRadius:14,padding:"14px 18px",display:"flex",alignItems:"center",gap:14,flexWrap:"wrap"}}>
+      <div style={{fontSize:19,fontWeight:700}}>Configuration GEN X Vendeur</div>
+      <span style={{fontSize:12,background:"rgba(255,255,255,.18)",padding:"3px 9px",borderRadius:999}}>Réservé à DOS</span>
+      <span style={{marginLeft:"auto",fontSize:13}}>Nouvelle connexion des téléphones (GEN X Vendeur 2.5)</span>
+    </div>
+    {absent && <div className="card card-pad" style={{background:"#FFF4E5",border:"1px solid #F5C97A",color:"#1A1535",fontSize:13.5}}>{GXV_CONF_ABSENT}</div>}
+    <div className="muted" style={{fontSize:12.5}}>Les téléphones restés sur l'ancienne connexion ne sont pas touchés par cette page. Un téléphone passe à la nouvelle connexion quand un responsable le met en service avec son code.</div>
+    <div className="pill-tabs" style={{alignSelf:"flex-start",flexWrap:"wrap"}}>
+      {ONGLETS.map(o=><button key={o[0]} className={onglet===o[0]?"on":""} style={onglet===o[0]?{background:"var(--brand)",color:"#fff"}:undefined} onClick={()=>setOnglet(o[0])}>{o[1]}</button>)}
+    </div>
+    {onglet==="vendeurs" && <GxvcVendeurs dire={dire} absent={signaler}/>}
+    {onglet==="zones" && <GxvcZones dire={dire} absent={signaler}/>}
+    {onglet==="profils" && <GxvcProfils dire={dire} absent={signaler}/>}
+    {onglet==="resp" && <GxvcResponsables dire={dire} absent={signaler}/>}
+    {onglet==="generale" && <GxvcGenerale dire={dire} absent={signaler}/>}
+    {toast && <div style={{position:"fixed",bottom:24,left:"50%",transform:"translateX(-50%)",background:toast.err?"var(--danger)":"#1A1535",color:"#fff",padding:"12px 18px",borderRadius:12,zIndex:300,maxWidth:"90%",boxShadow:"0 8px 30px rgba(0,0,0,.25)",fontWeight:600}}>{toast.t}</div>}
+  </div>;
+}
+
 function Shell(){
   const {db,user,setUser,nav,mutate,pageActions}=useApp();
   const [route,setRoute]=useState("dashboard");
@@ -3878,6 +4289,7 @@ function Shell(){
     vendor_cash:["Caisses vendeurs","Remises et historique des caisses vendeurs"],
     settings:["Paramètres","Produits, commission et configuration"],
     gxv_centre:["Centre GEN X Vendeur","Téléphones, tickets et ordres des vendeurs — réservé à DOS"],
+    gxv_config:["Configuration GEN X Vendeur","PIN, zones, routeurs, tickets et codes des responsables — réservé à DOS"],
   };
   const [t,sub]=titles[route]||["",""];
 
@@ -3974,6 +4386,7 @@ function Shell(){
           {route==="sms" && <SMSPage/>}
           {route==="settings" && <Settings/>}
           {route==="gxv_centre" && user.role==="admin" && <CentreGxv/>}
+          {route==="gxv_config" && user.role==="admin" && <CentreGxvConfig/>}
           </>
           )}
         </div>
