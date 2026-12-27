@@ -15971,7 +15971,7 @@ function Permanences(){
       :nav.level==="subsidiary"?((subById(nav.id)||{}).name||"")
       :nav.level==="annexe"?((annexeById(nav.id)||{}).name||(annexeById(nav.id)||{}).code||"")
       :nav.level==="succursale"?(((db.succursales||[]).find(s=>s.id===nav.id)||{}).name||""):"";
-    const periode=fGran==="day"?dateLongue(fDate):(periodLabel()||"");
+    const periode=fGran==="day"?dateLongue(fDate):fGran==="year"?"Année "+fDate.slice(0,4):(periodLabel()||"");
     const liste=perms.slice().sort((a,b)=>(a.date||"").localeCompare(b.date||"")||(a.arrivedAt||"").localeCompare(b.arrivedAt||""));
     const lignes=liste.map(p=>{
       const rapport=(p.report==null?"":String(p.report)).replace(/^\s+|\s+$/g,"");
@@ -15983,7 +15983,18 @@ function Permanences(){
         +'<td><div class="rap">'+esc(rapport)+'</div></td>'
         +'</tr>';
     }).join("");
-    const titreInfo=[lieu,periode].filter(Boolean).join(" · ");
+    // v1.10.3 — En-tête de la société (mêmes réglages que printDocument : nom, slogan, logo ; logo GEN X par défaut)
+    const soc=document.body.dataset.printCompany||"GENERATION X";
+    const slogan=document.body.dataset.printTagline||"Holding — gestion multi-filiales";
+    const logoPerso=document.body.dataset.printLogo||"";
+    const logoOk=(v)=>typeof v==="string"&&(v.indexOf("data:image/")===0||v.indexOf("https:")===0);
+    const logo=logoOk(logoPerso)?logoPerso:(logoOk(GX_LOGO)?GX_LOGO:"");
+    const entete='<div class="ent">'
+      +'<div class="ent-g">'+(logo?'<div class="ent-logo"><img src="'+esc(logo)+'" alt="" onerror="this.style.visibility=\'hidden\'"/></div>':"")
+      +'<div class="ent-txt"><div class="ent-soc">'+esc(soc)+'</div><div class="ent-slo">'+esc(slogan)+'</div></div></div>'
+      +'<div class="ent-d"><div class="ent-titre">Feuille de permanence</div>'
+      +(lieu?'<div class="ent-l">'+esc(lieu)+'</div>':"")+(periode?'<div class="ent-l">'+esc(periode)+'</div>':"")+'</div>'
+      +'</div>';
     // Script de la page imprimée : ajoute des lignes vides jusqu'au bas de la dernière page
     // (A4 portrait, marges de 12 mm : 273 mm utiles, 4 mm de sécurité), puis lance l'impression.
     const script='<'+'script>(function(){'
@@ -16003,7 +16014,16 @@ function Permanences(){
       +'*{box-sizing:border-box;}'
       +'html,body{margin:0;padding:0;background:#fff;color:#000;}'
       +'body{width:186mm;margin:0 auto;font-family:Arial,Helvetica,sans-serif;font-size:9.5pt;line-height:1.3;}'
-      +'.info{font-size:8pt;height:5mm;line-height:4mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}'
+      +'.ent{display:flex;justify-content:space-between;align-items:center;gap:4mm;height:22mm;max-height:22mm;overflow:hidden;border-bottom:0.3mm solid #000;margin-bottom:3mm;padding-bottom:1.5mm;color:#000;}'
+      +'.ent-g{display:flex;align-items:center;gap:3mm;min-width:0;flex:1 1 auto;}'
+      +'.ent-logo{width:18mm;height:18mm;flex:0 0 18mm;display:flex;align-items:center;justify-content:center;overflow:hidden;}'
+      +'.ent-logo img{max-width:18mm;max-height:18mm;width:auto;height:auto;object-fit:contain;display:block;}'
+      +'.ent-txt{min-width:0;}'
+      +'.ent-soc{font-size:14pt;font-weight:800;line-height:1.15;max-height:11mm;overflow:hidden;overflow-wrap:anywhere;}'
+      +'.ent-slo{font-size:8pt;line-height:1.2;max-height:7mm;overflow:hidden;overflow-wrap:anywhere;}'
+      +'.ent-d{text-align:right;flex:0 0 auto;max-width:80mm;min-width:0;}'
+      +'.ent-titre{font-size:12pt;font-weight:900;text-transform:uppercase;line-height:1.2;white-space:nowrap;}'
+      +'.ent-l{font-size:8.5pt;line-height:1.25;max-height:4.5mm;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}'
       +'table{width:100%;border-collapse:collapse;table-layout:fixed;}'
       +'thead{display:table-header-group;}'
       +'tr{break-inside:avoid;page-break-inside:avoid;}'
@@ -16016,7 +16036,7 @@ function Permanences(){
       +'.no-print{text-align:center;margin:18px 0;}'
       +'@media print{.no-print{display:none;}}'
       +'</style></head><body>'
-      +'<div class="info">'+esc(titreInfo)+'</div>'
+      +entete
       +'<table id="feuille"><colgroup><col style="width:18.68%"><col style="width:20.67%"><col style="width:16.19%"><col style="width:16.06%"><col style="width:28.40%"></colgroup>'
       +'<thead><tr><th>Dates de permanence</th><th>Nom du technicien au poste</th><th>Heure d’arrivee et signature</th><th>Heure de depart et signature</th><th>Rapport apres la permanence</th></tr></thead>'
       +'<tbody>'+lignes+'</tbody></table>'
